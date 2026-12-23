@@ -53,6 +53,11 @@ td.islem .dugme { margin-left:4px; }
 .modal h3 { margin-top:0; }
 .kodyazi { font-family:ui-monospace,Consolas,monospace; font-size:28px; font-weight:800; letter-spacing:.15em; text-align:center; background:#eef1f7; padding:12px; border-radius:12px; margin:10px 0; color:var(--lacivert); }
 pre.komut { background:#0f172a; color:#e2e8f0; padding:12px; border-radius:10px; white-space:pre-wrap; word-break:break-all; font-size:13px; }
+.secim { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:6px; max-height:220px; overflow:auto; margin:8px 0; }
+.secim label { display:flex; gap:6px; align-items:center; font-size:14px; padding:6px 8px; background:#f6f7fb; border-radius:8px; }
+.secim label.kapali { opacity:.45; }
+.alan { display:block; margin:10px 0 4px; font-size:13px; font-weight:600; }
+.alan input[type=url], .alan input[type=number] { width:100%; margin-top:4px; }
 .qr { display:flex; justify-content:center; margin:8px 0; }
 .qr svg { width:200px; height:200px; }
 #bildirim { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); z-index:30; }
@@ -121,6 +126,14 @@ function tahtalar() {
       <div class="kart"><span class="soluk">Kilitli</span><b style="color:var(--lacivert2)">${say('kilitli')}</b></div>
       <div class="kart"><span class="soluk">Çevrimdışı / kurulmadı</span><b style="color:var(--sari)">${say('cevrimdisi')}</b></div>
     </div>
+    <div class="kart"><h3>Tüm tahtalar</h3><div class="satir">
+      <button class="dugme turuncu" data-toplu="ac">Tümünü aç</button>
+      <button class="dugme" data-toplu="kilitle">Tümünü kilitle</button>
+      <button class="dugme ikincil" data-toplu="goster">Bağlantı / video göster</button>
+      <button class="dugme ikincil" data-toplu="gosterim_kapat">Gösterimi kapat</button>
+      <button class="dugme ikincil" data-toplu="yeniden">Yeniden başlat</button>
+      <button class="dugme tehlike" data-toplu="kapat">Bilgisayarları kapat</button></div>
+      <div class="soluk" style="margin-top:8px">Yalnızca çevrimiçi tahtalara gider. Kapatılan tahta uzaktan açılamaz; açmak için tahtanın düğmesine basılmalı.</div></div>
     <div class="kart"><h3>Tahta ekle</h3><form class="satir" id="tahtaForm">
       <input id="tahtaAd" placeholder="Tahta adı (örn. 6-A)" list="sinifListe" required><datalist id="sinifListe">${sinifSecenek}</datalist>
       <input id="tahtaSinif" placeholder="Programdaki sınıf (boşsa adıyla aynı)">
@@ -313,6 +326,54 @@ function acilKod(id) {
   };
 }
 
+const TOPLU = {
+  ac: { baslik: 'Tüm tahtaları aç', soru: 'Çevrimiçi tüm tahtalar açılsın mı? Ders sonuna kadar (ders yoksa 45 dk) açık kalır.' },
+  kilitle: { baslik: 'Tüm tahtaları kilitle', soru: 'Çevrimiçi tüm tahtalar kilitlensin mi?' },
+  gosterim_kapat: { baslik: 'Gösterimi kapat', soru: 'Tahtalarda açılan bağlantı/video kapatılsın mı?' },
+  goster: { baslik: 'Tahtalarda bağlantı / video göster', dugme: 'Göster', renk: 'turuncu' },
+  yeniden: { baslik: 'Tahtaları yeniden başlat', dugme: 'Yeniden başlat', renk: 'tehlike', uyari: 'Seçili bilgisayarlar 4 sn içinde yeniden başlar. Açık işler kaybolur.' },
+  kapat: { baslik: 'Bilgisayarları kapat', dugme: 'Bilgisayarları kapat', renk: 'tehlike', uyari: 'Seçili bilgisayarlar 4 sn içinde kapanır. Uzaktan yeniden açılamaz.' }
+};
+
+function topluSonuc(r) {
+  const parca = [`${r.basarili} tahta tamam`];
+  if (r.yanitsiz) parca.push(`${r.yanitsiz} yanıt vermedi`);
+  if (r.cevrimdisi) parca.push(`${r.cevrimdisi} çevrimdışı`);
+  bildir(parca.join(', ') + '.', !r.basarili && r.toplam > 0);
+}
+
+async function toplu(komut, b) {
+  const tn = TOPLU[komut];
+  if (tn.soru) {
+    if (!confirm(tn.soru)) return;
+    b.disabled = true;
+    try { topluSonuc(await api('/api/yonetim/toplu', { komut })); } finally { b.disabled = false; }
+    return yukle();
+  }
+  const liste = S.veri.tahtalar.filter(x => x.kurulu);
+  const z = modal(`<h3>${tn.baslik}</h3>
+    ${komut === 'goster' ? `<label class="alan">Bağlantı (YouTube, Drive, web sayfası...)<input type="url" id="tUrl" placeholder="https://" required></label>
+      <div class="satir"><label class="alan" style="flex:1">Tahta kaç dakika açık kalsın?<input type="number" id="tDk" value="10" min="1" max="180"></label>
+      <label class="satir" style="gap:6px;margin-top:20px"><input type="checkbox" id="tTam" checked> Tam ekran</label></div>
+      <div class="soluk">Kilitli tahtalar gösterim boyunca açılır, süre bitince kilitlenir. Öğretmen tahtadaki "Gösterimi kapat" düğmesiyle kapatabilir.</div>` : `<p style="color:var(--kirmizi);font-weight:600">${tn.uyari}</p>`}
+    <div class="satir" style="justify-content:space-between;margin-top:12px"><b>Tahtalar</b><span><button class="dugme kucuk ikincil" id="tHepsi">Tümü</button> <button class="dugme kucuk ikincil" id="tHicbiri">Hiçbiri</button></span></div>
+    <div class="secim">${liste.map(x => `<label class="${x.cevrimici ? '' : 'kapali'}"><input type="checkbox" value="${x.id}" ${x.cevrimici ? 'checked' : 'disabled'}>${k(x.ad)}</label>`).join('') || '<span class="soluk">Kurulu tahta yok.</span>'}</div>
+    <div class="satir" style="justify-content:flex-end"><button class="dugme ${tn.renk}" id="tGonder">${tn.dugme}</button></div>`);
+  const kutular = () => [...z.querySelectorAll('.secim input:not(:disabled)')];
+  z.querySelector('#tHepsi').onclick = () => kutular().forEach(i => i.checked = true);
+  z.querySelector('#tHicbiri').onclick = () => kutular().forEach(i => i.checked = false);
+  z.querySelector('#tGonder').onclick = async e => {
+    const tahta_ids = kutular().filter(i => i.checked).map(i => Number(i.value));
+    if (!tahta_ids.length) return bildir('En az bir tahta seçin.', true);
+    const govde = { komut, tahta_ids };
+    if (komut === 'goster') Object.assign(govde, { url: z.querySelector('#tUrl').value, dk: Number(z.querySelector('#tDk').value), tam_ekran: z.querySelector('#tTam').checked });
+    else if (!confirm(`${tahta_ids.length} bilgisayar için emin misiniz?`)) return;
+    e.target.disabled = true;
+    try { topluSonuc(await api('/api/yonetim/toplu', govde)); z.remove(); yukle(); }
+    catch (err) { bildir(err.message, true); e.target.disabled = false; }
+  };
+}
+
 async function iceAktar() {
   const f = $('#dosya').files[0];
   if (!f) return bildir('Önce yedek dosyasını seçin.', true);
@@ -344,6 +405,7 @@ document.addEventListener('click', async e => {
     if (d.sekme) { S.sekme = d.sekme; return ciz(); }
     if (d.kopyala) { await navigator.clipboard.writeText($('#' + d.kopyala).textContent); return bildir('Kopyalandı.'); }
     if (d.tkomut) { b.disabled = true; const r = await api(`/api/yonetim/tahta/${id}/komut`, { komut: d.tkomut }); bildir(r.ok ? 'Tamam.' : r.mesaj, !r.ok); return yukle(); }
+    if (d.toplu) return toplu(d.toplu, b);
     if (d.davet) return davetOlustur(id);
     if (d.ortakbag) return ortakBaglanti(Number(d.ortakbag));
     if (d.kisiler) return kisiler(Number(d.kisiler));

@@ -252,19 +252,34 @@ yol('POST', '/api/meydan', ({ req }) => {
 });
 
 const OLAY_ADI = { ac: 'açıldı', kilitle: 'kilitlendi', uzat: 'süre uzatıldı' };
+// Yalnızca yönetim panelinden gönderilebilen komutlar
+const YONETICI_OLAY = { ...OLAY_ADI, goster: 'bağlantı gösterildi', gosterim_kapat: 'gösterim kapatıldı', kapat: 'kapatma komutu verildi', yeniden: 'yeniden başlatma komutu verildi' };
+
+/** Panelden gelen komutun ek bilgilerini (bağlantı, süre) denetler. */
+function komutEki(b) {
+  if (!YONETICI_OLAY[b.komut]) hata(400, 'Geçersiz komut.');
+  if (b.komut !== 'goster') return {};
+  const url = String(b.url || '').trim();
+  let u;
+  try { u = new URL(url); } catch { hata(400, 'Geçerli bir bağlantı girin (https:// ile başlayan).'); }
+  if (!['http:', 'https:'].includes(u.protocol) || url.length > 2000) hata(400, 'Yalnızca http/https bağlantıları gösterilebilir.');
+  const dk = Math.min(180, Math.max(1, Math.round(Number(b.dk) || 10)));
+  return { url: u.href, dk, tam_ekran: b.tam_ekran !== false };
+}
 
 /** Komutu tahtaya iletir ve tahtanın yanıtını en çok 8 sn bekler. */
-async function komutIlet(t, komut, ogretmen, yontem, kisi = '') {
+async function komutIlet(t, komut, ogretmen, yontem, kisi = '', ek = {}) {
   const c = cAl(t.id);
+  const ad = YONETICI_OLAY[komut];
   if (!cevrimici(c)) {
-    gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: 'ulaşılamadı', yontem, ayrinti: [OLAY_ADI[komut], kisi].filter(Boolean).join(' · ') });
+    gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: 'ulaşılamadı', yontem, ayrinti: [ad, kisi].filter(Boolean).join(' · ') });
     hata(409, 'Tahta şu an çevrimdışı. "İnternetsiz kod" ile açabilirsiniz.');
   }
   const id = rastgele(8);
   const bekle = olayBekle(c, id, 8000);
-  komutGonder(t.id, { id, komut, ogretmen: kisi || ogretmen?.ad || 'Yönetici', ogretmen_id: ogretmen?.id ?? null, dk: komut === 'uzat' ? 15 : undefined });
+  komutGonder(t.id, { dk: komut === 'uzat' ? 15 : undefined, ...ek, id, komut, ogretmen: kisi || ogretmen?.ad || 'Yönetici', ogretmen_id: ogretmen?.id ?? null });
   const ulasti = await bekle;
-  if (ulasti) gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: OLAY_ADI[komut], yontem, ayrinti: kisi });
+  if (ulasti) gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: ad, yontem, ayrinti: kisi || ek.url || '' });
   return { ok: ulasti, tahta: tahtaBilgi(t), mesaj: ulasti ? null : 'Tahta yanıt vermedi, birazdan tekrar deneyin.' };
 }
 
@@ -500,8 +515,19 @@ yol('POST', '/api/yonetim/tahta/:id/komut', async ({ req, params, b }) => {
   yonetici(req);
   const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(params.id));
   if (!t) hata(404, 'Tahta bulunamadı.');
-  if (!OLAY_ADI[b.komut]) hata(400, 'Geçersiz komut.');
-  return komutIlet(t, b.komut, null, 'yönetici');
+  return komutIlet(t, b.komut, null, 'yönetici', '', komutEki(b));
+});
+
+// Birden çok tahtaya aynı anda: tümünü aç/kilitle, bağlantı göster, bilgisayarları kapat...
+yol('POST', '/api/yonetim/toplu', async ({ req, b }) => {
+  yonetici(req);
+  const ek = komutEki(b);
+  const secili = Array.isArray(b.tahta_ids) ? new Set(b.tahta_ids.map(Number)) : null;
+  const hepsi = db.prepare('SELECT * FROM tahtalar WHERE kurulu = 1 ORDER BY ad').all().filter(t => !secili || secili.has(t.id));
+  const hedef = hepsi.filter(t => cevrimici(cAl(t.id)));
+  const sonuc = await Promise.all(hedef.map(t => komutIlet(t, b.komut, null, 'yönetici · toplu', '', ek).catch(() => ({ ok: false }))));
+  const basarili = sonuc.filter(r => r.ok).length;
+  return { ok: true, toplam: hepsi.length, basarili, yanitsiz: hedef.length - basarili, cevrimdisi: hepsi.length - hedef.length };
 });
 
 yol('POST', '/api/yonetim/acil-kod', ({ req, b }) => {

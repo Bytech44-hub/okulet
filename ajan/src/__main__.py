@@ -14,6 +14,9 @@ import json
 import os
 import queue
 import secrets
+import shutil
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -21,12 +24,13 @@ import urllib.error
 import urllib.request
 import zipfile
 
-SURUM = '0.1.1'
+SURUM = '0.2.0'
 DIZIN = os.environ.get('TAHTA_DIZIN') or os.path.join(os.path.expanduser('~'), '.config', 'tahta-anahtari')
 AYAR_DOSYASI = os.path.join(DIZIN, 'ayar.json')
 VERI_DOSYASI = os.path.join(DIZIN, 'veri.json')
 OLAY_DOSYASI = os.path.join(DIZIN, 'olaylar.json')
 GUNCELLEME_DOSYASI = os.path.join(DIZIN, 'guncelleme.json')
+TARAYICI_DIZIN = os.path.join(DIZIN, 'tarayici')  # gösterim için ayrı profil: kendi açtığımız pencereyi kapatabilelim
 
 GUNLER = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar']
 AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
@@ -233,6 +237,70 @@ class Ag:
 
 
 # ---------------------------------------------------------------- arayüz
+# ---------------------------------------------------------------- uzaktan gösterim ve güç
+FIREFOX_AYAR = '''user_pref("media.autoplay.default", 0);
+user_pref("media.autoplay.blocking_policy", 0);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.tabs.warnOnClose", false);
+'''
+
+
+def tarayici_ac(url, tam_ekran=True):
+    """Bağlantıyı ayrı profilli yeni bir tarayıcı sürecinde açar; süreci döndürür."""
+    os.makedirs(TARAYICI_DIZIN, exist_ok=True)
+    ortak = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for ad in ('chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome'):
+        exe = shutil.which(ad)
+        if exe:
+            komut = [exe, f'--user-data-dir={os.path.join(TARAYICI_DIZIN, "chromium")}', '--no-first-run',
+                     '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
+                     '--disable-session-crashed-bubble', '--password-store=basic']
+            komut += ['--start-fullscreen'] if tam_ekran else ['--start-maximized']
+            return subprocess.Popen(komut + ['--new-window', url], **ortak)
+    for ad in ('firefox-esr', 'firefox'):
+        exe = shutil.which(ad)
+        if exe:
+            profil = os.path.join(TARAYICI_DIZIN, 'firefox')
+            os.makedirs(profil, exist_ok=True)
+            with open(os.path.join(profil, 'user.js'), 'w', encoding='utf-8') as f:
+                f.write(FIREFOX_AYAR)
+            komut = [exe, '--profile', profil, '--no-remote'] + (['--kiosk'] if tam_ekran else [])
+            return subprocess.Popen(komut + [url], **ortak)
+    return subprocess.Popen(['xdg-open', url], **ortak)  # bilinen tarayıcı yoksa varsayılanla
+
+
+def sureci_kapat(p):
+    if not p or p.poll() is not None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, AttributeError, OSError):
+        try:
+            p.terminate()
+        except OSError:
+            pass
+
+
+def guc_komutu(ne):
+    """Bilgisayarı kapatır ya da yeniden başlatır. Pardus'ta oturum açık kullanıcıya logind izin verir."""
+    eylem = 'poweroff' if ne == 'kapat' else 'reboot'
+    yontem = 'PowerOff' if ne == 'kapat' else 'Reboot'
+    for komut in (['systemctl', eylem], ['loginctl', eylem], ['sudo', '-n', 'systemctl', eylem],
+                  ['dbus-send', '--system', '--print-reply', '--dest=org.freedesktop.login1', '/org/freedesktop/login1',
+                   f'org.freedesktop.login1.Manager.{yontem}', 'boolean:false']):
+        try:
+            if subprocess.run(komut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
 RENK = {
     'zemin': '#0d152e', 'kart': '#16214a', 'kart2': '#1e2b5c', 'yazi': '#ffffff', 'soluk': '#9aa6c7',
     'turuncu': '#f26b1d', 'yesil': '#22c07a', 'kirmizi': '#ff6b6b', 'cizgi': '#2a3a72',
@@ -257,6 +325,7 @@ class Ajan:
         self.gelen = queue.Queue()
         self.islenen = collections.deque(maxlen=10)  # son işlenen komut kimlikleri (sunucu yanıt bekler)
         self.guncelleme_hazir = False
+        self.gosterim = None   # panelden gönderilen bağlantıyı gösteren tarayıcı süreci
         self.girilen = ''
         self.hatali = []
         self.tus_kilidi = 0
@@ -364,7 +433,10 @@ class Ajan:
         self.mini_yazi = tk.Label(ic, text='', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart'])
         self.mini_yazi.pack(side='left', padx=(0, self.p(12)))
         tk.Button(ic, text='Kilitle', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['turuncu'], activebackground=RENK['turuncu'],
-                  relief='flat', bd=0, padx=self.p(16), pady=self.p(6), command=lambda: self.kilitle('tahtadaki düğme')).pack(side='left')
+                  relief='flat', bd=0, padx=self.p(16), pady=self.p(6), command=lambda: self.kilitle('tahtadaki düğme')).pack(side='right')
+        self.gosterim_dugme = tk.Button(ic, text='Gösterimi kapat', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'],
+                                        activebackground=RENK['cizgi'], relief='flat', bd=0, padx=self.p(16), pady=self.p(6),
+                                        command=self.gosterimi_kapat)
 
     def _mini_konumla(self):
         self.mini.update_idletasks()
@@ -511,6 +583,7 @@ class Ajan:
         self._kod_kutularini_ciz()
 
     def kilitle(self, yontem='', yerel=True):
+        self.gosterimi_kapat()
         if self.durum == 'kilitli':
             return
         self.durum = 'kilitli'
@@ -596,9 +669,46 @@ class Ajan:
             self.kilitle(yerel=False)
         elif ne == 'uzat' and self.durum == 'acik':
             self.kilit_zamani = max(self.kilit_zamani or 0, simdi_ms()) + int(k.get('dk') or 15) * 60_000
+        elif ne == 'goster' and k.get('url'):
+            self.goster(k['url'], int(k.get('dk') or 10), k.get('tam_ekran', True))
+        elif ne == 'gosterim_kapat':
+            self.gosterimi_kapat()
+        elif ne in ('kapat', 'yeniden'):
+            self.ag.olay_ekle('kapatılıyor' if ne == 'kapat' else 'yeniden başlatılıyor', 'yönetici')
+            # önce sunucuya yanıt gitsin, sonra kapat
+            threading.Thread(target=self._guc, args=(ne,), daemon=True).start()
         if k.get('id'):
             self.islenen.append(str(k['id']))
         self.ag.gonder.set()  # sunucu yanıtı bekliyor: yeni durumu hemen bildir
+
+    def goster(self, url, dk, tam_ekran=True):
+        """Bağlantıyı açar; tahta kilitliyse gösterim boyunca (dk) açık tutar."""
+        bitis = simdi_ms() + dk * 60_000
+        if self.durum != 'acik':
+            self.ac('', 'Yönetici · gösterim', yerel=False)
+            self.kilit_zamani = bitis
+        else:
+            self.kilit_zamani = max(self.kilit_zamani or 0, bitis)
+        self.gosterimi_kapat()
+        try:
+            self.gosterim = tarayici_ac(url, tam_ekran)
+            self.gosterim_dugme.pack(side='right', padx=(0, self.p(10)))
+            self._mini_konumla()
+        except OSError as e:
+            self.ag.olay_ekle('gösterim açılamadı', 'yönetici', None, str(e))
+
+    def gosterimi_kapat(self):
+        sureci_kapat(self.gosterim)
+        self.gosterim = None
+        if self.gosterim_dugme.winfo_ismapped():
+            self.gosterim_dugme.pack_forget()
+            self._mini_konumla()
+
+    def _guc(self, ne):
+        time.sleep(4)
+        if not guc_komutu(ne):
+            self.ag.olay_ekle('kapatılamadı' if ne == 'kapat' else 'yeniden başlatılamadı', 'yönetici', None,
+                              'İzin verilmedi: README "Uzaktan kapatma" bölümüne bakın')
 
     def tik(self):
         try:
@@ -641,6 +751,10 @@ class Ajan:
                 self.mini_yazi.config(text=f'{ad} · {max(1, round(kalan))} dk sonra kilitlenecek', fg=RENK['turuncu'])
             else:
                 self.mini_yazi.config(text=f'{ad} açık · {saat}\'te kilitlenir', fg=RENK['yazi'])
+            if self.gosterim and self.gosterim.poll() is not None and self.gosterim_dugme.winfo_ismapped():
+                # tarayıcı kendiliğinden kapandı (öğretmen kapattı); xdg-open hemen biteceği için düğmeyi kaldırmıyoruz
+                if self.gosterim.args and self.gosterim.args[0] != 'xdg-open':
+                    self.gosterimi_kapat()
             self.mini.lift()
 
     def calistir(self):

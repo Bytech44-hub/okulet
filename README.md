@@ -9,7 +9,7 @@ Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen si
 | Yönetim paneli | `sunucu/public/yonetim.html` | `/yonetim` adresi: öğretmen, tahta, program, günlük. |
 | Tahta ajanı | `ajan/` | Pardus'ta çalışan kilit ekranı (Python + tkinter). `dist/tahta-anahtari.pyz` tek dosya. |
 
-## Özellikler (sürüm 0.1)
+## Özellikler (sürüm 0.2)
 
 - Davet karekodu ya da koduyla okula bağlanma (7 gün geçerli, tek kullanımlık). Telefonu bağlı olmayan öğretmenlere toplu davet kartı yazdırma.
 - Tahtayı telefondan açma, kilitleme, süreyi 15 dk uzatma. İsteğe bağlı Face ID / parmak izi doğrulaması.
@@ -21,6 +21,9 @@ Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen si
 - Dijital pano yedeğinden (.json) zil saatleri, program ve öğretmenleri içe aktarma.
 - Günlük: kim, hangi tahtayı, ne zaman, hangi yöntemle açtı.
 - Ajan kendini günceller: sunucuya yeni `.pyz` yüklenince tahtalar kilitliyken yeni sürüme geçer.
+- **Ortak hesap** (0.1.1): başka okulun öğretmenleri tek bağlantıyla bağlanır, izinli saat aralığı vardır.
+- **Toplu işlemler** (0.2): yönetim panelinden tüm tahtaları açma/kilitleme, bilgisayarları kapatma ya da yeniden başlatma.
+- **Bağlantı / video gösterme** (0.2): seçili tahtalarda aynı anda bir bağlantı açılır (tam ekran, sesli otomatik oynatma). Kilitli tahta gösterim süresi boyunca açılır. Tahtada "Gösterimi kapat" düğmesi çıkar; kilitlenince gösterim de kapanır.
 
 ## Yerelde çalıştırma
 
@@ -51,6 +54,21 @@ Ajanı Windows'ta denemek için: `set TAHTA_DIZIN=...` ile ayrı bir klasör ver
 ## Ajanı güncelleme
 
 `ajan/src/__main__.py` içindeki `SURUM` değerini artırın, `python ajan/derle.py` çalıştırın, yayına gönderin.
+
+## Uzaktan kapatma
+
+Ajan sırayla `systemctl poweroff`, `loginctl poweroff`, `sudo -n systemctl poweroff` ve logind D-Bus çağrısını dener. Pardus'ta tahtada oturum açık kullanıcıya bu izin normalde verilir. Kapanmazsa günlükte "kapatılamadı" görünür. O tahtada bir kez şunu çalıştırın:
+
+```
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot" | sudo tee /etc/sudoers.d/tahta-anahtari
+sudo chmod 440 /etc/sudoers.d/tahta-anahtari
+```
+
+Kapatılan tahta internetten açılamaz. Sabah kendiliğinden açılsın isterseniz BIOS'taki zamanlı açılma (RTC / Power On By Alarm) ayarını kullanın.
+
+## Gösterim
+
+Tarayıcı ayrı bir profille açılır (`~/.config/tahta-anahtari/tarayici`), öğretmenin kendi tarayıcısına dokunulmaz. Önce Chromium / Chrome, yoksa Firefox (kiosk kipi) kullanılır.
 
 ## Notlar
 
