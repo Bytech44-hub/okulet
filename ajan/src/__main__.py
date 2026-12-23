@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-SURUM = '0.1.0'
+SURUM = '0.1.1'
 DIZIN = os.environ.get('TAHTA_DIZIN') or os.path.join(os.path.expanduser('~'), '.config', 'tahta-anahtari')
 AYAR_DOSYASI = os.path.join(DIZIN, 'ayar.json')
 VERI_DOSYASI = os.path.join(DIZIN, 'veri.json')
@@ -33,7 +33,7 @@ AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağu
 
 NONCE_OMRU = 120          # sn: ekrandaki sayı bu sürede bir değişir
 HATALI_SINIR = 5          # bu kadar yanlış koddan sonra tuş takımı 60 sn kilitlenir
-VARSAYILAN_ACIK_DK = 30   # ders saati dışında açılırsa kaç dakika açık kalır
+VARSAYILAN_ACIK_DK = 45   # ders saati dışında (örn. öğleden sonra okulu) açılırsa kaç dakika açık kalır
 DERS_SONU_PAYI_DK = 5     # ders bitiminden kaç dakika sonra kilitlenir
 
 
@@ -552,10 +552,15 @@ class Ajan:
         if len(self.girilen) != 6:
             return
         kod, tahta = self.girilen, self.ayar['tahta']['id']
-        bulunan = None
+        bulunan, saat_disi = None, None
+        dk = self._dk()
         for nonce in filter(None, (self.nonce, self.onceki_nonce)):
             for o in self.veri.get('ogretmenler', []):
                 if hmac.compare_digest(kod_hesapla(o['gizli'], tahta, nonce), kod):
+                    bas, bit = o.get('saat_bas'), o.get('saat_bit')
+                    if bas and bit and not (dakika(bas) <= dk < dakika(bit)):
+                        saat_disi = f'{bas}–{bit}'  # ortak hesap izinli saat dışında
+                        continue
                     bulunan = (o['ad'], o['id'])
             acil = self.veri.get('acil_gizli')
             if not bulunan and acil and hmac.compare_digest(kod_hesapla(acil, tahta, nonce), kod):
@@ -567,6 +572,10 @@ class Ajan:
         if bulunan:
             self.hatali.clear()
             self.ac('internetsiz kod', bulunan[0], bulunan[1])
+            return
+        if saat_disi:
+            self.kod_mesaj.config(text=f'Bu hesap yalnızca {saat_disi} arasında açabilir.', fg=RENK['kirmizi'])
+            self.ag.olay_ekle('saat dışı deneme', 'internetsiz kod')
             return
         t = time.time()
         self.hatali = [x for x in self.hatali if x > t - 120] + [t]

@@ -140,10 +140,29 @@ function tahtalar() {
     </tbody></table></div>`;
 }
 
+function ortakSatirlari(liste) {
+  return liste.map(x => `<tr><td><b>${k(x.ad)}</b><div class="soluk">${x.saat_bas ? `Her gün ${x.saat_bas}–${x.saat_bit} arası açabilir` : 'Saat sınırı yok'}</div></td>
+    <td>${x.cihaz ? `<span class="durum acik">${x.cihaz} kişi</span>` : '<span class="durum">Kimse bağlanmadı</span>'}</td>
+    <td>${x.davet ? '<span class="durum acik">Bağlantı etkin</span>' : '<span class="durum">Bağlantı yok</span>'}</td>
+    <td class="islem"><button class="dugme kucuk turuncu" data-ortakbag="${x.id}">Bağlantı</button>
+      <button class="dugme kucuk ikincil" data-kisiler="${x.id}">Kişiler</button>
+      <button class="dugme kucuk ikincil" data-saat="${x.id}">Saat</button>
+      <button class="dugme kucuk tehlike" data-ogrsil="${x.id}">Sil</button></td></tr>`).join('');
+}
+
 function ogretmenler() {
-  const o = S.veri.ogretmenler;
+  const ortaklar = S.veri.ogretmenler.filter(x => x.tur === 'ortak');
+  const o = S.veri.ogretmenler.filter(x => x.tur !== 'ortak');
   const bagsiz = o.filter(x => !x.cihaz).length;
-  return `<div class="kart"><h3>Öğretmen ekle</h3><form class="satir" id="ogrForm">
+  return `<div class="kart"><h3>Ortak hesap (örn. öğleden sonra okulu)</h3>
+      <div class="soluk" style="margin-bottom:10px">Başka bir okulun öğretmenlerini tek tek eklemeyin: bir ortak hesap açın ve bağlantısını o okulun idaresine verin. Her öğretmen aynı bağlantıyla kendi telefonunu bağlar ve adını yazar. Günlükte kimin açtığı görünür.</div>
+      <form class="satir" id="ortakForm">
+        <input id="ortakAd" placeholder="Hesap adı (örn. Cumhuriyet İlkokulu)" required style="min-width:260px">
+        <label class="soluk">Açabileceği saatler</label><input id="ortakBas" type="time" value="12:30"><span>–</span><input id="ortakBit" type="time" value="18:00">
+        <button class="dugme turuncu">Ortak hesap oluştur</button></form>
+      ${ortaklar.length ? `<table style="margin-top:14px"><thead><tr><th>Hesap</th><th>Bağlı kişi</th><th>Bağlantı</th><th></th></tr></thead><tbody>${ortakSatirlari(ortaklar)}</tbody></table>` : ''}
+    </div>
+    <div class="kart"><h3>Öğretmen ekle</h3><form class="satir" id="ogrForm">
       <input id="ogrAd" placeholder="Ad Soyad" required style="min-width:240px"><input id="ogrBrans" placeholder="Branş">
       <button class="dugme">Ekle</button></form>
       <div class="soluk" style="margin-top:8px">Ad, ders programındaki adla aynı yazılmalı; uygulama öğretmenin derslerini bu adla bulur.</div></div>
@@ -188,7 +207,7 @@ function ciz() {
   if (!S.veri) return kok.innerHTML = '';
   const sekmeler = [['tahtalar','Tahtalar'],['ogretmenler','Öğretmenler'],['program','Ders programı'],['gunluk','Günlük'],['ayarlar','Ayarlar']];
   const odak = document.activeElement?.id;
-  if (odak && ['tahtaAd','tahtaSinif','ogrAd','ogrBrans','okulAdi'].includes(odak) && document.activeElement.value) return; // yazarken yenileme
+  if (odak && ['tahtaAd','tahtaSinif','ogrAd','ogrBrans','okulAdi','ortakAd'].includes(odak) && document.activeElement.value) return; // yazarken yenileme
   kok.innerHTML = `<header><img src="/ikon.svg" alt=""><div><div class="ad">${k(S.veri.okul)}</div><div class="alt">Tahta Anahtarı · Yönetim</div></div>
     <div class="sag"><button class="dugme ikincil kucuk" data-eylem="cikis">Çıkış</button></div></header>
     <nav>${sekmeler.map(([a,b]) => `<button data-sekme="${a}" class="${S.sekme===a?'secili':''}">${b}</button>`).join('')}</nav>
@@ -207,8 +226,55 @@ async function davetOlustur(id) {
   yukle();
 }
 
+function ortakBaglantiGoster(ogr, davet) {
+  const link = `${S.veri.sunucu}/#davet=${davet}`;
+  const z = modal(`<h3>${k(ogr.ad)} – ortak bağlantı</h3>
+    <div class="soluk">Bu karekodu ya da kodu o okulun idaresine verin; öğretmenler grubuna paylaşabilirler. <b>Çok kullanımlık</b>, 1 yıl geçerli. Her öğretmen bağlanırken adını yazar.${ogr.saat_bas ? ` Tahtalar yalnızca <b>${ogr.saat_bas}–${ogr.saat_bit}</b> arasında açılabilir.` : ''}</div>
+    <div class="qr">${qrSvg(link)}</div><div class="kodyazi">${k(davet)}</div>
+    <pre class="komut" id="ortakLink">${k(link)}</pre>
+    <div class="satir"><button class="dugme" data-kopyala="ortakLink">Bağlantıyı kopyala</button>
+      <button class="dugme ikincil" id="ortakYenile">Bağlantıyı yenile</button></div>
+    <div class="soluk" style="margin-top:8px">Bağlantı yabancı birinin eline geçtiyse "yenile"ye basın: eski bağlantı çalışmaz, bağlı telefonlar bağlı kalır.</div>`);
+  z.querySelector('#ortakYenile').onclick = async () => {
+    if (!confirm('Eski bağlantı geçersiz olacak. Yenilensin mi?')) return;
+    const r = await api(`/api/yonetim/ogretmen/${ogr.id}/davet`, {}); z.remove(); ortakBaglantiGoster(ogr, r.davet); yukle();
+  };
+}
+
+async function ortakBaglanti(id) {
+  const ogr = S.veri.ogretmenler.find(o => o.id === id);
+  let davet = ogr.davet;
+  if (!davet) { davet = (await api(`/api/yonetim/ogretmen/${id}/davet`, {})).davet; yukle(); }
+  ortakBaglantiGoster(ogr, davet);
+}
+
+function kisiler(id) {
+  const ogr = S.veri.ogretmenler.find(o => o.id === id);
+  const z = modal(`<h3>${k(ogr.ad)} – bağlı kişiler (${ogr.cihazlar.length})</h3>
+    ${ogr.cihazlar.length ? `<table><thead><tr><th>Ad</th><th>Bağlandı</th><th>Son kullanım</th><th></th></tr></thead><tbody>${ogr.cihazlar.map(c => `<tr><td><b>${k(c.cihaz)}</b></td><td class="soluk">${zaman(c.olusturma)}</td><td class="soluk">${once(c.son_kullanim)}</td>
+      <td class="islem"><button class="dugme kucuk tehlike" data-oturumsil="${c.id}">Kaldır</button></td></tr>`).join('')}</tbody></table>` : '<div class="soluk">Henüz kimse bağlanmadı.</div>'}
+    <div class="soluk" style="margin-top:8px">Ayrılan bir öğretmeni kaldırın; telefonundan tahta açamaz.</div>`);
+  z.addEventListener('click', async e => {
+    const b = e.target.closest('[data-oturumsil]'); if (!b) return;
+    if (!confirm('Bu kişinin telefonu kaldırılsın mı?')) return;
+    try { await api(`/api/yonetim/oturum/${b.dataset.oturumsil}`, undefined, 'DELETE'); b.closest('tr').remove(); bildir('Kaldırıldı.'); yukle(); } catch (err) { bildir(err.message, true); }
+  });
+}
+
+async function saatDegistir(id) {
+  const ogr = S.veri.ogretmenler.find(o => o.id === id);
+  const z = modal(`<h3>${k(ogr.ad)} – açabileceği saatler</h3>
+    <div class="satir"><input id="sBas" type="time" value="${k(ogr.saat_bas || '')}"><span>–</span><input id="sBit" type="time" value="${k(ogr.saat_bit || '')}">
+    <button class="dugme turuncu" id="sKaydet">Kaydet</button></div>
+    <div class="soluk" style="margin-top:8px">İkisini de boş bırakırsanız saat sınırı kalkar. Sınır internetsiz kodda da geçerlidir.</div>`);
+  z.querySelector('#sKaydet').onclick = async () => {
+    try { await api(`/api/yonetim/ogretmen/${id}/saat`, { saat_bas: z.querySelector('#sBas').value, saat_bit: z.querySelector('#sBit').value }); z.remove(); bildir('Kaydedildi.'); yukle(); }
+    catch (err) { bildir(err.message, true); }
+  };
+}
+
 async function topluDavet() {
-  const liste = S.veri.ogretmenler.filter(o => !o.cihaz);
+  const liste = S.veri.ogretmenler.filter(o => !o.cihaz && o.tur !== 'ortak');
   if (!confirm(`${liste.length} öğretmen için yeni davet kodu oluşturulup yazdırılsın mı? Önceki bekleyen kodları geçersiz olur.`)) return;
   const kartlar = [];
   for (const o of liste) {
@@ -265,6 +331,7 @@ document.addEventListener('submit', async e => {
     if (e.target.id === 'girisForm') { await api('/api/yonetim/giris', { sifre: $('#sifre').value }); S.girisli = true; return yukle(); }
     if (e.target.id === 'tahtaForm') { await api('/api/yonetim/tahta', { ad: $('#tahtaAd').value, sinif: $('#tahtaSinif').value || $('#tahtaAd').value }); $('#tahtaAd').value = ''; $('#tahtaSinif').value = ''; bildir('Tahta eklendi.'); }
     if (e.target.id === 'ogrForm') { await api('/api/yonetim/ogretmen', { ad: $('#ogrAd').value, brans: $('#ogrBrans').value }); $('#ogrAd').value = ''; $('#ogrBrans').value = ''; bildir('Öğretmen eklendi.'); }
+    if (e.target.id === 'ortakForm') { await api('/api/yonetim/ortak', { ad: $('#ortakAd').value, saat_bas: $('#ortakBas').value, saat_bit: $('#ortakBit').value }); $('#ortakAd').value = ''; bildir('Ortak hesap oluşturuldu. "Bağlantı" ile karekodu alın.'); }
     if (e.target.id === 'ayarForm') { await api('/api/yonetim/ayar', { okul_adi: $('#okulAdi').value }); $('#okulAdi').blur(); bildir('Kaydedildi.'); }
     yukle();
   } catch (err) { bildir(err.message, true); }
@@ -278,6 +345,9 @@ document.addEventListener('click', async e => {
     if (d.kopyala) { await navigator.clipboard.writeText($('#' + d.kopyala).textContent); return bildir('Kopyalandı.'); }
     if (d.tkomut) { b.disabled = true; const r = await api(`/api/yonetim/tahta/${id}/komut`, { komut: d.tkomut }); bildir(r.ok ? 'Tamam.' : r.mesaj, !r.ok); return yukle(); }
     if (d.davet) return davetOlustur(id);
+    if (d.ortakbag) return ortakBaglanti(Number(d.ortakbag));
+    if (d.kisiler) return kisiler(Number(d.kisiler));
+    if (d.saat) return saatDegistir(Number(d.saat));
     if (d.kurulum) return kurulum(id);
     if (d.acil) return acilKod(id);
     if (d.tahtasil) { if (!confirm('Tahta silinsin mi? Üzerindeki ajan çalışmayı bırakır.')) return; await api(`/api/yonetim/tahta/${id}`, undefined, 'DELETE'); return yukle(); }

@@ -63,6 +63,14 @@ function trZaman() {
   const d = new Date(simdi() + 3 * 3600e3);
   return { gun: d.getUTCDay() || 7, dk: d.getUTCHours() * 60 + d.getUTCMinutes(), tarih: d.toISOString().slice(0, 10) };
 }
+/** Ortak hesap için izinli saat aralığında mıyız? (normal öğretmende her zaman evet) */
+function saatUygun(ogr) {
+  if (ogr.tur !== 'ortak' || !ogr.saat_bas || !ogr.saat_bit) return true;
+  const dk = trZaman().dk, dak = s => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+  return dk >= dak(ogr.saat_bas) && dk < dak(ogr.saat_bit);
+}
+const saatMetni = ogr => (ogr.saat_bas && ogr.saat_bit ? `${ogr.saat_bas}–${ogr.saat_bit}` : '');
+const SAAT = /^([01]\d|2[0-3]):[0-5]\d$/;
 const zilListesi = () => db.prepare('SELECT ders_no, bas, bit FROM zil ORDER BY ders_no').all();
 
 /** Öğretmen, tahta ya da program değişince tahtalara "verini yenile" denir. */
@@ -164,27 +172,32 @@ yol('POST', '/api/eslestir', ({ req, b }) => {
   const kod = String(b.davet || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const ogr = kod && db.prepare('SELECT * FROM ogretmenler WHERE davet = ?').get(kod);
   if (!ogr || ogr.davet_son < simdi()) hata(400, 'Davet kodu geçersiz ya da süresi dolmuş. Okul yönetiminden yeni kod isteyin.');
+  const ortak = ogr.tur === 'ortak';
+  // Ortak hesapta herkes aynı bağlantıyı kullanır; kimin açtığı görünsün diye ad istenir.
+  const kisi = metin(b.ad, 60);
+  if (ortak && kisi.length < 3) return { ad_gerekli: true, hesap: ogr.ad };
+  const cihazAdi = ortak ? kisi : metin(b.cihaz, 120);
   const token = rastgele();
   islem(() => {
-    db.prepare('UPDATE ogretmenler SET davet = NULL, davet_son = NULL WHERE id = ?').run(ogr.id);
+    if (!ortak) db.prepare('UPDATE ogretmenler SET davet = NULL, davet_son = NULL WHERE id = ?').run(ogr.id);
     db.prepare('INSERT INTO oturumlar(token_hash, tur, sahip_id, cihaz, olusturma, son_kullanim) VALUES(?,?,?,?,?,?)')
-      .run(ozet(token), 'ogretmen', ogr.id, metin(b.cihaz, 120), simdi(), simdi());
-    gunlukYaz({ ogretmen_id: ogr.id, olay: 'cihaz eşleşti', ayrinti: metin(b.cihaz, 120) });
+      .run(ozet(token), 'ogretmen', ogr.id, cihazAdi, simdi(), simdi());
+    gunlukYaz({ ogretmen_id: ogr.id, olay: 'cihaz eşleşti', ayrinti: cihazAdi });
   });
   return { token };
 });
 
 yol('GET', '/api/ben', ({ req }) => {
-  const { ogr } = ogretmenAl(req);
+  const { o, ogr } = ogretmenAl(req);
   const z = trZaman(), zil = zilListesi(), zm = new Map(zil.map(r => [r.ders_no, r]));
   const tahtalar = db.prepare('SELECT * FROM tahtalar ORDER BY ad').all();
   const sinifTahta = new Map(tahtalar.map(t => [t.sinif, t.id]));
   const hafta = db.prepare('SELECT gun, ders_no, sinif, ders FROM program WHERE ogretmen_ad = ? ORDER BY gun, ders_no').all(ogr.ad)
     .map(r => ({ ...r, bas: zm.get(r.ders_no)?.bas || '', bit: zm.get(r.ders_no)?.bit || '', tahta_id: sinifTahta.get(r.sinif) ?? null }));
   return {
-    ogretmen: { id: ogr.id, ad: ogr.ad, brans: ogr.brans },
+    ogretmen: { id: ogr.id, ad: ogr.ad, brans: ogr.brans, tur: ogr.tur, kisi: ogr.tur === 'ortak' ? o.cihaz : null, saat: saatMetni(ogr), saat_uygun: saatUygun(ogr) },
     gizli: ogr.gizli,
-    anahtar_sayisi: db.prepare('SELECT COUNT(*) n FROM anahtarlar WHERE ogretmen_id = ?').get(ogr.id).n,
+    anahtar_sayisi: db.prepare('SELECT COUNT(*) n FROM anahtarlar WHERE oturum_id = ?').get(o.id).n,
     okul: ayarAl('okul_adi', 'Okulum'),
     zaman: { ...z, ms: simdi() },
     hafta,
@@ -195,17 +208,19 @@ yol('GET', '/api/ben', ({ req }) => {
 
 yol('POST', '/api/cikis', ({ req }) => {
   const { o } = ogretmenAl(req);
+  db.prepare('DELETE FROM anahtarlar WHERE oturum_id = ?').run(o.id);
   db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
   return { ok: true };
 });
 
 yol('POST', '/api/anahtar/baslat', ({ req }) => {
   const { o, ogr } = ogretmenAl(req);
-  const mevcut = db.prepare('SELECT cred_id FROM anahtarlar WHERE ogretmen_id = ?').all(ogr.id);
+  const mevcut = db.prepare('SELECT cred_id FROM anahtarlar WHERE oturum_id = ?').all(o.id);
+  const kullanici = ogr.tur === 'ortak' ? `${o.cihaz} (${ogr.ad})` : ogr.ad;
   return {
     challenge: gv.meydanUret('o' + o.id, 'kayit'),
     rp: { name: 'Tahta Anahtarı', id: rpId(req) },
-    user: { id: Buffer.from('ogretmen-' + ogr.id).toString('base64url'), name: ogr.ad, displayName: ogr.ad },
+    user: { id: Buffer.from('oturum-' + o.id).toString('base64url'), name: kullanici, displayName: kullanici },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -8 }, { type: 'public-key', alg: -257 }],
     authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
     attestation: 'none',
@@ -219,9 +234,9 @@ yol('POST', '/api/anahtar/kaydet', ({ req, b }) => {
   let k;
   try { k = gv.kayitDogrula({ anahtar: 'o' + o.id, origin: origin(req), rpId: rpId(req), yanit: b }); }
   catch (e) { hata(400, e.message); }
-  db.prepare('INSERT OR REPLACE INTO anahtarlar(ogretmen_id, cred_id, pubkey, alg, sayac, olusturma) VALUES(?,?,?,?,?,?)')
-    .run(ogr.id, k.credId, k.pubkey, k.alg, k.sayac, simdi());
-  gunlukYaz({ ogretmen_id: ogr.id, olay: 'Face ID / parmak izi eklendi' });
+  db.prepare('INSERT OR REPLACE INTO anahtarlar(ogretmen_id, oturum_id, cred_id, pubkey, alg, sayac, olusturma) VALUES(?,?,?,?,?,?,?)')
+    .run(ogr.id, o.id, k.credId, k.pubkey, k.alg, k.sayac, simdi());
+  gunlukYaz({ ogretmen_id: ogr.id, olay: 'Face ID / parmak izi eklendi', ayrinti: ogr.tur === 'ortak' ? o.cihaz : '' });
   return { ok: true };
 });
 
@@ -230,7 +245,7 @@ yol('POST', '/api/meydan', ({ req }) => {
   return {
     challenge: gv.meydanUret('o' + o.id, 'giris'),
     rpId: rpId(req),
-    allowCredentials: db.prepare('SELECT cred_id FROM anahtarlar WHERE ogretmen_id = ?').all(ogr.id).map(a => ({ type: 'public-key', id: a.cred_id })),
+    allowCredentials: db.prepare('SELECT cred_id FROM anahtarlar WHERE oturum_id = ?').all(o.id).map(a => ({ type: 'public-key', id: a.cred_id })),
     userVerification: 'required',
     timeout: 60000
   };
@@ -239,17 +254,17 @@ yol('POST', '/api/meydan', ({ req }) => {
 const OLAY_ADI = { ac: 'açıldı', kilitle: 'kilitlendi', uzat: 'süre uzatıldı' };
 
 /** Komutu tahtaya iletir ve tahtanın yanıtını en çok 8 sn bekler. */
-async function komutIlet(t, komut, ogretmen, yontem) {
+async function komutIlet(t, komut, ogretmen, yontem, kisi = '') {
   const c = cAl(t.id);
   if (!cevrimici(c)) {
-    gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: 'ulaşılamadı', yontem, ayrinti: OLAY_ADI[komut] });
+    gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: 'ulaşılamadı', yontem, ayrinti: [OLAY_ADI[komut], kisi].filter(Boolean).join(' · ') });
     hata(409, 'Tahta şu an çevrimdışı. "İnternetsiz kod" ile açabilirsiniz.');
   }
   const id = rastgele(8);
   const bekle = olayBekle(c, id, 8000);
-  komutGonder(t.id, { id, komut, ogretmen: ogretmen?.ad || 'Yönetici', ogretmen_id: ogretmen?.id ?? null, dk: komut === 'uzat' ? 15 : undefined });
+  komutGonder(t.id, { id, komut, ogretmen: kisi || ogretmen?.ad || 'Yönetici', ogretmen_id: ogretmen?.id ?? null, dk: komut === 'uzat' ? 15 : undefined });
   const ulasti = await bekle;
-  if (ulasti) gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: OLAY_ADI[komut], yontem });
+  if (ulasti) gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: OLAY_ADI[komut], yontem, ayrinti: kisi });
   return { ok: ulasti, tahta: tahtaBilgi(t), mesaj: ulasti ? null : 'Tahta yanıt vermedi, birazdan tekrar deneyin.' };
 }
 
@@ -258,9 +273,10 @@ yol('POST', '/api/komut', async ({ req, b }) => {
   const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(b.tahta_id));
   if (!t) hata(404, 'Tahta bulunamadı.');
   if (!OLAY_ADI[b.komut]) hata(400, 'Geçersiz komut.');
+  if (b.komut !== 'kilitle' && !saatUygun(ogr)) hata(403, `Bu hesap tahtaları yalnızca ${saatMetni(ogr)} arasında açabilir.`);
   let yontem = 'uygulama';
   if (b.komut === 'ac') {
-    const anahtarlar = db.prepare('SELECT * FROM anahtarlar WHERE ogretmen_id = ?').all(ogr.id);
+    const anahtarlar = db.prepare('SELECT * FROM anahtarlar WHERE oturum_id = ?').all(o.id);
     if (anahtarlar.length) {
       if (!b.dogrulama) hata(403, 'BIYOMETRIK_GEREKLI');
       const kayit = anahtarlar.find(a => a.cred_id === b.dogrulama.id);
@@ -272,7 +288,7 @@ yol('POST', '/api/komut', async ({ req, b }) => {
       yontem = 'Face ID / parmak izi';
     }
   }
-  return komutIlet(t, b.komut, ogr, yontem);
+  return komutIlet(t, b.komut, ogr, yontem, ogr.tur === 'ortak' ? o.cihaz : '');
 });
 
 // ===== Tahta ajanı =====
@@ -298,7 +314,7 @@ yol('GET', '/api/tahta/senkron', ({ req }) => {
     tahta: { id: t.id, ad: t.ad, sinif: t.sinif },
     zil: zilListesi(),
     program: db.prepare('SELECT gun, ders_no, ders, ogretmen_ad FROM program WHERE sinif = ? ORDER BY gun, ders_no').all(t.sinif),
-    ogretmenler: db.prepare('SELECT id, ad, gizli FROM ogretmenler').all(),
+    ogretmenler: db.prepare('SELECT id, ad, gizli, saat_bas, saat_bit FROM ogretmenler').all(),
     acil_gizli: ayarAl('acil_gizli'),
     veri_surumu: ayarAl('veri_surumu', '0'),
     ajan_surumu: ajanSurumu(),
@@ -349,9 +365,10 @@ yol('POST', '/api/yonetim/cikis', ({ req }) => {
 yol('GET', '/api/yonetim/ozet', ({ req }) => {
   yonetici(req);
   const sayi = (sql, id) => db.prepare(sql).get(id).n;
-  const ogretmenler = db.prepare('SELECT id, ad, brans, davet, davet_son FROM ogretmenler ORDER BY ad').all().map(o => ({
+  const ogretmenler = db.prepare("SELECT id, ad, brans, davet, davet_son, tur, saat_bas, saat_bit FROM ogretmenler ORDER BY tur = 'ortak' DESC, ad").all().map(o => ({
     ...o,
     davet: o.davet_son > simdi() ? o.davet : null,
+    cihazlar: o.tur === 'ortak' ? db.prepare("SELECT id, cihaz, olusturma, son_kullanim FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ? ORDER BY cihaz").all(o.id) : undefined,
     cihaz: sayi("SELECT COUNT(*) n FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?", o.id),
     anahtar: sayi('SELECT COUNT(*) n FROM anahtarlar WHERE ogretmen_id = ?', o.id),
     ders: sayi('SELECT COUNT(*) n FROM program WHERE ogretmen_ad = ?', o.ad)
@@ -387,12 +404,45 @@ yol('POST', '/api/yonetim/ogretmen', ({ req, b }) => {
   return { ok: true };
 });
 
+yol('POST', '/api/yonetim/ortak', ({ req, b }) => {
+  yonetici(req);
+  const ad = metin(b.ad, 80).toLocaleUpperCase('tr-TR');
+  if (!ad) hata(400, 'Hesap adı boş olamaz.');
+  const bas = metin(b.saat_bas, 5), bit = metin(b.saat_bit, 5);
+  if ((bas || bit) && !(SAAT.test(bas) && SAAT.test(bit) && bas < bit)) hata(400, 'Saat aralığını SS:DD biçiminde girin (örn. 12:30 – 18:00).');
+  if (db.prepare('SELECT 1 FROM ogretmenler WHERE ad = ?').get(ad)) hata(409, 'Bu adla bir hesap zaten var.');
+  db.prepare("INSERT INTO ogretmenler(ad, brans, gizli, olusturma, tur, saat_bas, saat_bit) VALUES(?,?,?,?, 'ortak', ?, ?)")
+    .run(ad, 'Ortak hesap', crypto.randomBytes(20).toString('hex'), simdi(), bas || null, bit || null);
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('POST', '/api/yonetim/ogretmen/:id/saat', ({ req, b, params }) => {
+  yonetici(req);
+  const bas = metin(b.saat_bas, 5), bit = metin(b.saat_bit, 5);
+  if ((bas || bit) && !(SAAT.test(bas) && SAAT.test(bit) && bas < bit)) hata(400, 'Saat aralığını SS:DD biçiminde girin (örn. 12:30 – 18:00).');
+  db.prepare("UPDATE ogretmenler SET saat_bas = ?, saat_bit = ? WHERE id = ? AND tur = 'ortak'").run(bas || null, bit || null, Number(params.id));
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('DELETE', '/api/yonetim/oturum/:id', ({ req, params }) => {
+  yonetici(req);
+  const o = db.prepare("SELECT * FROM oturumlar WHERE id = ? AND tur = 'ogretmen'").get(Number(params.id));
+  if (!o) hata(404, 'Cihaz bulunamadı.');
+  db.prepare('DELETE FROM anahtarlar WHERE oturum_id = ?').run(o.id);
+  db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
+  gunlukYaz({ ogretmen_id: o.sahip_id, olay: 'cihaz kaldırıldı', yontem: 'yönetici', ayrinti: o.cihaz });
+  return { ok: true };
+});
+
 yol('POST', '/api/yonetim/ogretmen/:id/davet', ({ req, params }) => {
   yonetici(req);
-  const kod = kisaKod(8);
-  const r = db.prepare('UPDATE ogretmenler SET davet = ?, davet_son = ? WHERE id = ?').run(kod, simdi() + 7 * 86400e3, Number(params.id));
-  if (!r.changes) hata(404, 'Öğretmen bulunamadı.');
-  return { davet: kod, link: `${origin(req)}/#davet=${kod}` };
+  const ogr = db.prepare('SELECT * FROM ogretmenler WHERE id = ?').get(Number(params.id));
+  if (!ogr) hata(404, 'Öğretmen bulunamadı.');
+  const kod = kisaKod(8), gun = ogr.tur === 'ortak' ? 365 : 7;
+  db.prepare('UPDATE ogretmenler SET davet = ?, davet_son = ? WHERE id = ?').run(kod, simdi() + gun * 86400e3, ogr.id);
+  return { davet: kod, link: `${origin(req)}/#davet=${kod}`, ortak: ogr.tur === 'ortak' };
 });
 
 yol('POST', '/api/yonetim/ogretmen/:id/sifirla', ({ req, params }) => {

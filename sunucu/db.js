@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS ogretmenler(
   gizli TEXT NOT NULL,            -- internetsiz kod için öğretmene özel anahtar (hex)
   davet TEXT UNIQUE,
   davet_son INTEGER,
-  olusturma INTEGER NOT NULL
+  olusturma INTEGER NOT NULL,
+  tur TEXT NOT NULL DEFAULT 'ogretmen',   -- ogretmen | ortak (başka okulun tek hesabı)
+  saat_bas TEXT,                          -- ortak hesap yalnızca bu saatler arasında açabilir
+  saat_bit TEXT
 );
 CREATE TABLE IF NOT EXISTS oturumlar(
   id INTEGER PRIMARY KEY,
@@ -39,6 +42,7 @@ CREATE TABLE IF NOT EXISTS oturumlar(
 CREATE TABLE IF NOT EXISTS anahtarlar(
   id INTEGER PRIMARY KEY,
   ogretmen_id INTEGER NOT NULL,
+  oturum_id INTEGER,              -- Face ID kaydı cihaza (oturuma) bağlıdır
   cred_id TEXT UNIQUE NOT NULL,
   pubkey TEXT NOT NULL,           -- SPKI, base64url
   alg INTEGER NOT NULL,
@@ -82,6 +86,11 @@ CREATE TABLE IF NOT EXISTS gunluk(
 );
 CREATE INDEX IF NOT EXISTS ix_gunluk_zaman ON gunluk(zaman);
 `);
+
+// Eski yerel veritabanları için eksik kolonları ekle
+for (const [tablo, kolon, tanim] of [['ogretmenler', 'tur', "TEXT NOT NULL DEFAULT 'ogretmen'"], ['ogretmenler', 'saat_bas', 'TEXT'], ['ogretmenler', 'saat_bit', 'TEXT'], ['anahtarlar', 'oturum_id', 'INTEGER']]) {
+  if (!db.prepare(`PRAGMA table_info(${tablo})`).all().some(c => c.name === kolon)) db.exec(`ALTER TABLE ${tablo} ADD COLUMN ${kolon} ${tanim}`);
+}
 
 /** Turso'dan yükleme bitince çözülür; sunucu bundan önce istek kabul etmez. */
 export const hazir = cloudEnabled ? restore(db) : Promise.resolve();

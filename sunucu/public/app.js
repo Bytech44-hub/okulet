@@ -200,12 +200,14 @@ async function kameraAc() {
 }
 
 // ---------- eşleşme ----------
-async function eslestir(kod) {
+async function eslestir(kod, ad) {
   const dugme = $('#eslestirDugme');
   if (dugme) { dugme.disabled = true; dugme.innerHTML = '<span class="donen"></span>'; }
   try {
     const cihaz = navigator.userAgentData?.platform || (navigator.userAgent.match(/\(([^)]+)\)/)?.[1] ?? '').slice(0, 80);
-    const r = await api('/api/eslestir', { davet: kod, cihaz });
+    const r = await api('/api/eslestir', { davet: kod, cihaz, ad });
+    if (r.ad_gerekli) { S.adGerekli = { davet: kod, hesap: r.hesap }; return ciz(); }
+    S.adGerekli = null;
     S.token = r.token; localStorage.setItem('ta_token', r.token);
     history.replaceState(null, '', '/');
     await yenile(false);
@@ -221,7 +223,20 @@ function logo(boyut = 40) {
   return `<img class="logo" src="/ikon.svg" width="${boyut}" height="${boyut}" alt="">`;
 }
 
+function adEkrani() {
+  return `<div class="giris">
+    ${logo(72)}
+    <h1>Hoş geldiniz</h1>
+    <p><b>${kacis(S.adGerekli.hesap)}</b> ortak hesabına bağlanıyorsunuz. Tahtayı kimin açtığı kayıtlarda görünsün diye adınızı ve soyadınızı yazın.</p>
+    <form id="adForm">
+      <input id="kisiAd" maxlength="60" autocomplete="name" placeholder="Adınız Soyadınız" required style="letter-spacing:0;text-transform:none;font-size:20px">
+      <button class="dugme turuncu tam" id="eslestirDugme">Bağlan</button>
+    </form>
+  </div>`;
+}
+
 function girisEkrani() {
+  if (S.adGerekli) return adEkrani();
   const davet = new URLSearchParams(location.hash.slice(1)).get('davet') || '';
   return `<div class="giris">
     ${logo(72)}
@@ -242,10 +257,12 @@ function selam() {
 
 function ustBant() {
   const { d } = trSimdi();
-  return `<div class="ust"><div class="satir">${logo()}<div><div class="selam">${selam()}</div><div class="ad">${kacis(adKisa(S.ben.ogretmen.ad))}</div></div>
+  return `<div class="ust"><div class="satir">${logo()}<div><div class="selam">${selam()}</div><div class="ad">${kacis(adKisa(gorunenAd()))}</div></div>
     <div class="okul">${kacis(S.ben.okul)}<br>${d.getUTCDate()} ${AYLAR[d.getUTCMonth()]} ${GUNLER[d.getUTCDay() || 7]}</div></div></div>`;
 }
 
+const ortakMi = () => S.ben?.ogretmen.tur === 'ortak';
+const gorunenAd = () => ortakMi() ? S.ben.ogretmen.kisi : S.ben.ogretmen.ad;
 const adKisa = ad => String(ad).toLocaleLowerCase('tr-TR').replace(/(^|\s)\S/g, h => h.toLocaleUpperCase('tr-TR'));
 const tahtaBul = id => S.ben.tahtalar.find(t => t.id === id);
 
@@ -276,7 +293,21 @@ function bugunDersleri() {
   return S.ben.hafta.filter(d => d.gun === gun);
 }
 
+function ortakAnaSayfa() {
+  const o = S.ben.ogretmen;
+  let html = `<div class="kart vurgu"><div class="etiket">ORTAK HESAP</div><div class="buyuk">${kacis(adKisa(o.ad))}</div>
+    <div class="alt">${o.saat ? `Tahtaları her gün ${o.saat} arasında açabilirsiniz.` : 'Tahtaları istediğiniz saatte açabilirsiniz.'}</div>
+    ${o.saat_uygun ? '' : '<div style="margin-top:10px"><span class="durum cevrimdisi">Şu an izinli saat dışında</span></div>'}</div>`;
+  if (S.ben.anahtar_sayisi === 0 && biyometrikVar()) {
+    html += `<div class="kart ipucu"><div class="baslik">Face ID / parmak izi ile açın</div>
+      <div class="alt">Telefonunuz başkasının elindeyken tahtayı kimse açamasın.</div>
+      <div class="dugmeler"><button class="dugme turuncu kucuk" data-eylem="anahtar">${IKON.parmak} Etkinleştir</button></div></div>`;
+  }
+  return ustBant() + `<div class="icerik" style="padding-bottom:0">${html}</div>` + tahtaListesi('Tahtalar');
+}
+
 function anaSayfa() {
+  if (ortakMi()) return ortakAnaSayfa();
   const { dk } = trSimdi();
   const dersler = bugunDersleri();
   const simdiki = dersler.find(d => dk >= dakika(d.bas) - 10 && dk < dakika(d.bit));
@@ -311,10 +342,12 @@ function anaSayfa() {
   return ustBant() + `<div class="icerik">${html}</div>`;
 }
 
-function tahtalarSayfasi() {
+function tahtalarSayfasi() { return tahtaListesi('Tüm tahtalar', true); }
+
+function tahtaListesi(baslik, ust = false) {
   const q = S.arama.toLocaleLowerCase('tr-TR');
   const liste = S.ben.tahtalar.filter(t => !q || `${t.ad} ${t.sinif}`.toLocaleLowerCase('tr-TR').includes(q));
-  return `<div class="icerik duz"><h2 style="margin-top:calc(env(safe-area-inset-top) + 8px)">Tüm tahtalar</h2>
+  return `<div class="icerik duz" style="${ust ? '' : 'margin-top:0;padding-top:0'}"><h2 style="margin-top:${ust ? 'calc(env(safe-area-inset-top) + 8px)' : '4px'}">${baslik}</h2>
     <input class="arama" id="arama" placeholder="Sınıf ara (örn. 6-A)" value="${kacis(S.arama)}">
     ${liste.length ? `<div class="kart liste">${liste.map(t => `<div class="oge"><div class="orta"><div class="baslik">${kacis(t.ad)}</div>${durumRozeti(t)}</div>
       <div style="display:flex;gap:6px">${tahtaDugmeleri(t)}</div></div>`).join('')}</div>` : '<div class="bos">Tahta bulunamadı.</div>'}
@@ -361,7 +394,7 @@ function ayarSayfasi() {
   const ios = /iphone|ipad/i.test(navigator.userAgent);
   const kurulu = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   return `<div class="icerik duz"><h2 style="margin-top:calc(env(safe-area-inset-top) + 8px)">Ayarlar</h2>
-    <div class="kart"><div class="baslik" style="font-weight:700">${kacis(adKisa(S.ben.ogretmen.ad))}</div><div class="alt">${kacis(S.ben.ogretmen.brans || 'Öğretmen')} · ${kacis(S.ben.okul)}</div></div>
+    <div class="kart"><div class="baslik" style="font-weight:700">${kacis(adKisa(gorunenAd()))}</div><div class="alt">${ortakMi() ? `Ortak hesap: ${kacis(adKisa(S.ben.ogretmen.ad))}${S.ben.ogretmen.saat ? ' · ' + S.ben.ogretmen.saat : ''}` : kacis(S.ben.ogretmen.brans || 'Öğretmen')} · ${kacis(S.ben.okul)}</div></div>
     <div class="kart"><div style="font-weight:700">Face ID / parmak izi</div>
       <div class="alt">${S.ben.anahtar_sayisi ? `Etkin (${S.ben.anahtar_sayisi} cihaz). Tahtayı açarken sorulur.` : 'Etkin değil. Tahta, telefonu eline alan herkes tarafından açılabilir.'}</div>
       <div class="dugmeler"><button class="dugme ${S.ben.anahtar_sayisi ? 'ikincil' : 'turuncu'} kucuk" data-eylem="anahtar">${IKON.parmak} ${S.ben.anahtar_sayisi ? 'Bu cihazı ekle' : 'Etkinleştir'}</button></div></div>
@@ -392,6 +425,12 @@ function ciz() {
 // ---------- olaylar ----------
 document.addEventListener('submit', e => {
   if (e.target.id === 'eslestirForm') { e.preventDefault(); eslestir($('#davetKod').value); }
+  if (e.target.id === 'adForm') {
+    e.preventDefault();
+    const ad = $('#kisiAd').value.trim();
+    if (ad.length < 3) return bildir('Adınızı ve soyadınızı yazın.', true);
+    eslestir(S.adGerekli.davet, ad);
+  }
 });
 
 document.addEventListener('input', e => {
