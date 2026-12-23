@@ -1,0 +1,594 @@
+// Tahta Anahtarı sunucusu: öğretmen uygulaması, yönetim paneli ve Pardus tahta ajanları buraya bağlanır.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { db, dataDir, hazir } from './db.js';
+import { flush } from './cloud.js';
+import * as gv from './guvenlik.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC = path.join(ROOT, 'public');
+const AJAN = path.join(ROOT, '..', 'ajan');
+const PORT = Number(process.env.PORT) || 8090;
+const BEKLEME_MS = 25_000;      // tahtanın uzun yoklama süresi
+const CEVRIMICI_MS = 45_000;    // bu süre ses gelmezse tahta çevrimdışı sayılır
+const KOMUT_OMRU_MS = 60_000;   // ulaşamayan komut bu süreden sonra çalıştırılmaz
+
+// ---------- yardımcılar ----------
+class HttpHata extends Error { constructor(kod, mesaj) { super(mesaj); this.kod = kod; } }
+const hata = (kod, mesaj) => { throw new HttpHata(kod, mesaj); };
+const simdi = () => Date.now();
+const rastgele = (n = 32) => crypto.randomBytes(n).toString('base64url');
+const ozet = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+const HARFLER = 'ABCDEFGHJKLMNPRSTUVYZ23456789';
+const kisaKod = (n = 8) => Array.from(crypto.randomBytes(n), b => HARFLER[b % HARFLER.length]).join('');
+const metin = (v, max = 100) => String(v ?? '').trim().slice(0, max);
+const ipAl = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const origin = req => `${String(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers.host}`;
+const rpId = req => String(req.headers.host || '').replace(/:\d+$/, '');
+
+const ayarAl = (k, v = null) => db.prepare('SELECT deger FROM ayarlar WHERE anahtar = ?').get(k)?.deger ?? v;
+const ayarYaz = (k, v) => db.prepare('INSERT INTO ayarlar(anahtar, deger) VALUES(?, ?) ON CONFLICT(anahtar) DO UPDATE SET deger = excluded.deger').run(k, String(v));
+
+function islem(fn) {
+  db.exec('BEGIN');
+  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+function gunlukYaz({ tahta_id = null, ogretmen_id = null, olay, yontem = '', ayrinti = '', zaman = simdi() }) {
+  db.prepare('INSERT INTO gunluk(zaman, tahta_id, ogretmen_id, olay, yontem, ayrinti) VALUES(?,?,?,?,?,?)')
+    .run(zaman, tahta_id, ogretmen_id, metin(olay, 60), metin(yontem, 40), metin(ayrinti, 200));
+}
+
+const denemeler = new Map();
+function sinirla(anahtar, max, pencere = 600_000) {
+  const t = simdi();
+  const d = (denemeler.get(anahtar) || []).filter(x => x > t - pencere);
+  if (d.length >= max) hata(429, 'Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar deneyin.');
+  d.push(t); denemeler.set(anahtar, d);
+}
+
+function yoneticiSifresi() {
+  if (process.env.YONETICI_SIFRESI) return process.env.YONETICI_SIFRESI.trim();
+  if (process.env.RENDER) throw new Error('YONETICI_SIFRESI tanımlı değil.');
+  const f = path.join(dataDir, 'yonetici_sifresi.txt');
+  if (!fs.existsSync(f)) fs.writeFileSync(f, kisaKod(10));
+  return fs.readFileSync(f, 'utf8').trim();
+}
+
+/** Türkiye saati (UTC+3, yaz saati yok). Sunucu UTC'de çalışsa da doğru gün ve dakikayı verir. */
+function trZaman() {
+  const d = new Date(simdi() + 3 * 3600e3);
+  return { gun: d.getUTCDay() || 7, dk: d.getUTCHours() * 60 + d.getUTCMinutes(), tarih: d.toISOString().slice(0, 10) };
+}
+const zilListesi = () => db.prepare('SELECT ders_no, bas, bit FROM zil ORDER BY ders_no').all();
+
+/** Öğretmen, tahta ya da program değişince tahtalara "verini yenile" denir. */
+function veriDegisti() {
+  ayarYaz('veri_surumu', simdi());
+  for (const c of canli.values()) c.bekleyen?.();
+}
+
+// ---------- tahtaların canlı durumu (bellekte) ----------
+const canli = new Map();
+function cAl(id) {
+  let c = canli.get(id);
+  if (!c) canli.set(id, c = { sonGorulme: 0, durum: 'kilitli', kilitZamani: null, kuyruk: [], bekleyen: null, olayBekleyenler: new Set(), surum: '', ip: '' });
+  return c;
+}
+const cevrimici = c => simdi() - c.sonGorulme < CEVRIMICI_MS;
+
+function tahtaBilgi(t) {
+  const c = cAl(t.id), on = cevrimici(c);
+  return { id: t.id, ad: t.ad, sinif: t.sinif, kurulu: !!t.kurulu, cevrimici: on, durum: on ? c.durum : 'cevrimdisi', kilit_zamani: on ? c.kilitZamani : null, son_gorulme: c.sonGorulme || null, surum: c.surum };
+}
+
+function komutGonder(id, komut) {
+  const c = cAl(id);
+  c.kuyruk.push({ ...komut, zaman: simdi() });
+  c.bekleyen?.();
+}
+
+function komutBekle(c, res) {
+  return new Promise(coz => {
+    const al = () => c.kuyruk.splice(0).filter(k => simdi() - k.zaman < KOMUT_OMRU_MS);
+    if (c.kuyruk.length) return coz(al());
+    c.bekleyen?.(); // aynı tahtanın eski bağlantısı kaldıysa onu boşalt
+    let bitti = false;
+    const birak = () => { bitti = true; clearTimeout(t); if (c.bekleyen === fn) c.bekleyen = null; };
+    const fn = () => { if (!bitti) { birak(); coz(al()); } };
+    const t = setTimeout(fn, BEKLEME_MS);
+    c.bekleyen = fn;
+    res.on('close', () => { if (!bitti) birak(); });
+  });
+}
+
+/** Tahta, verilen kimlikteki komutu işlediğini bildirene kadar bekler. */
+function olayBekle(c, komutId, ms) {
+  return new Promise(coz => {
+    const f = islenen => { if (!islenen.includes(komutId)) return; clearTimeout(t); c.olayBekleyenler.delete(f); coz(true); };
+    const t = setTimeout(() => { c.olayBekleyenler.delete(f); coz(false); }, ms);
+    c.olayBekleyenler.add(f);
+  });
+}
+
+function durumGuncelle(c, b, req, olayMi) {
+  c.durum = b.durum === 'acik' ? 'acik' : 'kilitli';
+  c.kilitZamani = Number(b.kilit_zamani) || null;
+  c.sonGorulme = simdi();
+  c.ip = ipAl(req);
+  if (b.surum) c.surum = metin(b.surum, 20);
+  const islenen = Array.isArray(b.islenen) ? b.islenen.map(String) : [];
+  if (olayMi && islenen.length) for (const f of [...c.olayBekleyenler]) f(islenen);
+}
+
+// ---------- oturumlar ----------
+function cerezler(req) {
+  return Object.fromEntries(String(req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+}
+const bearer = req => { const a = String(req.headers.authorization || ''); return a.startsWith('Bearer ') ? a.slice(7) : null; };
+
+function oturum(req, tur) {
+  const token = tur === 'yonetici' ? cerezler(req).yo : bearer(req);
+  if (!token) hata(401, 'Oturum açılmamış.');
+  const o = db.prepare('SELECT * FROM oturumlar WHERE token_hash = ? AND tur = ?').get(ozet(token), tur);
+  if (!o) hata(401, tur === 'yonetici' ? 'Oturum süresi doldu.' : 'Bu cihazın eşleşmesi kaldırılmış. Yeni davet koduyla tekrar eşleştirin.');
+  if (simdi() - o.son_kullanim > 3600e3) db.prepare('UPDATE oturumlar SET son_kullanim = ? WHERE id = ?').run(simdi(), o.id);
+  return o;
+}
+function ogretmenAl(req) {
+  const o = oturum(req, 'ogretmen');
+  const ogr = db.prepare('SELECT * FROM ogretmenler WHERE id = ?').get(o.sahip_id);
+  if (!ogr) hata(401, 'Hesabınız silinmiş.');
+  return { o, ogr };
+}
+function tahtaAl(req) {
+  const token = bearer(req);
+  const t = token && db.prepare('SELECT * FROM tahtalar WHERE token_hash = ?').get(ozet(token));
+  if (!t) hata(401, 'Tahta kaydı geçersiz. Yönetim panelinden yeni kurulum kodu alın.');
+  return t;
+}
+const yonetici = req => oturum(req, 'yonetici');
+
+// ---------- yollar ----------
+const yollar = [];
+const yol = (yontem, desen, isleyici) => yollar.push({ yontem, desen: new RegExp('^' + desen.replace(/:(\w+)/g, '(?<$1>\\d+)') + '$'), isleyici });
+
+yol('GET', '/api/saglik', () => ({ ok: true }));
+
+// ===== Öğretmen uygulaması =====
+yol('POST', '/api/eslestir', ({ req, b }) => {
+  sinirla('eslestir:' + ipAl(req), 10);
+  const kod = String(b.davet || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const ogr = kod && db.prepare('SELECT * FROM ogretmenler WHERE davet = ?').get(kod);
+  if (!ogr || ogr.davet_son < simdi()) hata(400, 'Davet kodu geçersiz ya da süresi dolmuş. Okul yönetiminden yeni kod isteyin.');
+  const token = rastgele();
+  islem(() => {
+    db.prepare('UPDATE ogretmenler SET davet = NULL, davet_son = NULL WHERE id = ?').run(ogr.id);
+    db.prepare('INSERT INTO oturumlar(token_hash, tur, sahip_id, cihaz, olusturma, son_kullanim) VALUES(?,?,?,?,?,?)')
+      .run(ozet(token), 'ogretmen', ogr.id, metin(b.cihaz, 120), simdi(), simdi());
+    gunlukYaz({ ogretmen_id: ogr.id, olay: 'cihaz eşleşti', ayrinti: metin(b.cihaz, 120) });
+  });
+  return { token };
+});
+
+yol('GET', '/api/ben', ({ req }) => {
+  const { ogr } = ogretmenAl(req);
+  const z = trZaman(), zil = zilListesi(), zm = new Map(zil.map(r => [r.ders_no, r]));
+  const tahtalar = db.prepare('SELECT * FROM tahtalar ORDER BY ad').all();
+  const sinifTahta = new Map(tahtalar.map(t => [t.sinif, t.id]));
+  const hafta = db.prepare('SELECT gun, ders_no, sinif, ders FROM program WHERE ogretmen_ad = ? ORDER BY gun, ders_no').all(ogr.ad)
+    .map(r => ({ ...r, bas: zm.get(r.ders_no)?.bas || '', bit: zm.get(r.ders_no)?.bit || '', tahta_id: sinifTahta.get(r.sinif) ?? null }));
+  return {
+    ogretmen: { id: ogr.id, ad: ogr.ad, brans: ogr.brans },
+    gizli: ogr.gizli,
+    anahtar_sayisi: db.prepare('SELECT COUNT(*) n FROM anahtarlar WHERE ogretmen_id = ?').get(ogr.id).n,
+    okul: ayarAl('okul_adi', 'Okulum'),
+    zaman: { ...z, ms: simdi() },
+    hafta,
+    tahtalar: tahtalar.map(tahtaBilgi),
+    zil
+  };
+});
+
+yol('POST', '/api/cikis', ({ req }) => {
+  const { o } = ogretmenAl(req);
+  db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
+  return { ok: true };
+});
+
+yol('POST', '/api/anahtar/baslat', ({ req }) => {
+  const { o, ogr } = ogretmenAl(req);
+  const mevcut = db.prepare('SELECT cred_id FROM anahtarlar WHERE ogretmen_id = ?').all(ogr.id);
+  return {
+    challenge: gv.meydanUret('o' + o.id, 'kayit'),
+    rp: { name: 'Tahta Anahtarı', id: rpId(req) },
+    user: { id: Buffer.from('ogretmen-' + ogr.id).toString('base64url'), name: ogr.ad, displayName: ogr.ad },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -8 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+    attestation: 'none',
+    timeout: 60000,
+    excludeCredentials: mevcut.map(a => ({ type: 'public-key', id: a.cred_id }))
+  };
+});
+
+yol('POST', '/api/anahtar/kaydet', ({ req, b }) => {
+  const { o, ogr } = ogretmenAl(req);
+  let k;
+  try { k = gv.kayitDogrula({ anahtar: 'o' + o.id, origin: origin(req), rpId: rpId(req), yanit: b }); }
+  catch (e) { hata(400, e.message); }
+  db.prepare('INSERT OR REPLACE INTO anahtarlar(ogretmen_id, cred_id, pubkey, alg, sayac, olusturma) VALUES(?,?,?,?,?,?)')
+    .run(ogr.id, k.credId, k.pubkey, k.alg, k.sayac, simdi());
+  gunlukYaz({ ogretmen_id: ogr.id, olay: 'Face ID / parmak izi eklendi' });
+  return { ok: true };
+});
+
+yol('POST', '/api/meydan', ({ req }) => {
+  const { o, ogr } = ogretmenAl(req);
+  return {
+    challenge: gv.meydanUret('o' + o.id, 'giris'),
+    rpId: rpId(req),
+    allowCredentials: db.prepare('SELECT cred_id FROM anahtarlar WHERE ogretmen_id = ?').all(ogr.id).map(a => ({ type: 'public-key', id: a.cred_id })),
+    userVerification: 'required',
+    timeout: 60000
+  };
+});
+
+const OLAY_ADI = { ac: 'açıldı', kilitle: 'kilitlendi', uzat: 'süre uzatıldı' };
+
+/** Komutu tahtaya iletir ve tahtanın yanıtını en çok 8 sn bekler. */
+async function komutIlet(t, komut, ogretmen, yontem) {
+  const c = cAl(t.id);
+  if (!cevrimici(c)) {
+    gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: 'ulaşılamadı', yontem, ayrinti: OLAY_ADI[komut] });
+    hata(409, 'Tahta şu an çevrimdışı. "İnternetsiz kod" ile açabilirsiniz.');
+  }
+  const id = rastgele(8);
+  const bekle = olayBekle(c, id, 8000);
+  komutGonder(t.id, { id, komut, ogretmen: ogretmen?.ad || 'Yönetici', ogretmen_id: ogretmen?.id ?? null, dk: komut === 'uzat' ? 15 : undefined });
+  const ulasti = await bekle;
+  if (ulasti) gunlukYaz({ tahta_id: t.id, ogretmen_id: ogretmen?.id, olay: OLAY_ADI[komut], yontem });
+  return { ok: ulasti, tahta: tahtaBilgi(t), mesaj: ulasti ? null : 'Tahta yanıt vermedi, birazdan tekrar deneyin.' };
+}
+
+yol('POST', '/api/komut', async ({ req, b }) => {
+  const { o, ogr } = ogretmenAl(req);
+  const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(b.tahta_id));
+  if (!t) hata(404, 'Tahta bulunamadı.');
+  if (!OLAY_ADI[b.komut]) hata(400, 'Geçersiz komut.');
+  let yontem = 'uygulama';
+  if (b.komut === 'ac') {
+    const anahtarlar = db.prepare('SELECT * FROM anahtarlar WHERE ogretmen_id = ?').all(ogr.id);
+    if (anahtarlar.length) {
+      if (!b.dogrulama) hata(403, 'BIYOMETRIK_GEREKLI');
+      const kayit = anahtarlar.find(a => a.cred_id === b.dogrulama.id);
+      if (!kayit) hata(403, 'Bu cihazın Face ID / parmak izi kaydı bulunamadı. Ayarlar\'dan yeniden ekleyin.');
+      try {
+        const sayac = gv.girisDogrula({ anahtar: 'o' + o.id, origin: origin(req), rpId: rpId(req), yanit: b.dogrulama, kayit });
+        db.prepare('UPDATE anahtarlar SET sayac = ? WHERE id = ?').run(sayac, kayit.id);
+      } catch (e) { hata(403, e.message); }
+      yontem = 'Face ID / parmak izi';
+    }
+  }
+  return komutIlet(t, b.komut, ogr, yontem);
+});
+
+// ===== Tahta ajanı =====
+yol('POST', '/api/tahta/kur', ({ req, b }) => {
+  sinirla('kur:' + ipAl(req), 10);
+  const kod = String(b.kod || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const t = kod && db.prepare('SELECT * FROM tahtalar WHERE kurulum = ?').get(kod);
+  if (!t || t.kurulum_son < simdi()) hata(400, 'Kurulum kodu geçersiz ya da süresi dolmuş.');
+  const token = rastgele();
+  db.prepare('UPDATE tahtalar SET token_hash = ?, kurulum = NULL, kurulum_son = NULL, kurulu = 1 WHERE id = ?').run(ozet(token), t.id);
+  gunlukYaz({ tahta_id: t.id, olay: 'ajan kuruldu', ayrinti: ipAl(req) });
+  return { token, tahta: { id: t.id, ad: t.ad, sinif: t.sinif } };
+});
+
+function ajanSurumu() {
+  try { return fs.readFileSync(path.join(AJAN, 'dist', 'surum.txt'), 'utf8').trim(); } catch { return ''; }
+}
+
+yol('GET', '/api/tahta/senkron', ({ req }) => {
+  const t = tahtaAl(req);
+  return {
+    okul: ayarAl('okul_adi', 'Okulum'),
+    tahta: { id: t.id, ad: t.ad, sinif: t.sinif },
+    zil: zilListesi(),
+    program: db.prepare('SELECT gun, ders_no, ders, ogretmen_ad FROM program WHERE sinif = ? ORDER BY gun, ders_no').all(t.sinif),
+    ogretmenler: db.prepare('SELECT id, ad, gizli FROM ogretmenler').all(),
+    acil_gizli: ayarAl('acil_gizli'),
+    veri_surumu: ayarAl('veri_surumu', '0'),
+    ajan_surumu: ajanSurumu(),
+    sunucu_zamani: simdi()
+  };
+});
+
+yol('POST', '/api/tahta/bekle', async ({ req, res, b }) => {
+  const t = tahtaAl(req), c = cAl(t.id);
+  durumGuncelle(c, b, req, false);
+  const senkron = () => String(b.veri_surumu ?? '') !== ayarAl('veri_surumu', '0');
+  const komutlar = senkron() ? c.kuyruk.splice(0).filter(k => simdi() - k.zaman < KOMUT_OMRU_MS) : await komutBekle(c, res);
+  c.sonGorulme = simdi();
+  return { komutlar, senkron: senkron() };
+});
+
+yol('POST', '/api/tahta/olay', ({ req, b }) => {
+  const t = tahtaAl(req), c = cAl(t.id);
+  const olaylar = Array.isArray(b.olaylar) ? b.olaylar.slice(0, 100) : [];
+  islem(() => {
+    for (const o of olaylar) {
+      const ogrId = Number(o.ogretmen_id) || null;
+      gunlukYaz({ tahta_id: t.id, ogretmen_id: ogrId, olay: o.olay, yontem: o.yontem, ayrinti: o.ayrinti, zaman: Math.min(Number(o.zaman) || simdi(), simdi()) });
+    }
+  });
+  durumGuncelle(c, b, req, true);
+  return { ok: true };
+});
+
+// ===== Yönetim paneli =====
+yol('POST', '/api/yonetim/giris', ({ req, b }) => {
+  sinirla('giris:' + ipAl(req), 8);
+  const a = Buffer.from(ozet(b.sifre || '')), e = Buffer.from(ozet(yoneticiSifresi()));
+  if (!crypto.timingSafeEqual(a, e)) hata(401, 'Şifre hatalı.');
+  const token = rastgele();
+  db.prepare('INSERT INTO oturumlar(token_hash, tur, sahip_id, cihaz, olusturma, son_kullanim) VALUES(?,?,?,?,?,?)')
+    .run(ozet(token), 'yonetici', 0, metin(req.headers['user-agent'], 120), simdi(), simdi());
+  const guvenli = origin(req).startsWith('https') ? '; Secure' : '';
+  return { $cerez: `yo=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}${guvenli}`, ok: true };
+});
+
+yol('POST', '/api/yonetim/cikis', ({ req }) => {
+  const token = cerezler(req).yo;
+  if (token) db.prepare("DELETE FROM oturumlar WHERE token_hash = ? AND tur = 'yonetici'").run(ozet(token));
+  return { $cerez: 'yo=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0', ok: true };
+});
+
+yol('GET', '/api/yonetim/ozet', ({ req }) => {
+  yonetici(req);
+  const sayi = (sql, id) => db.prepare(sql).get(id).n;
+  const ogretmenler = db.prepare('SELECT id, ad, brans, davet, davet_son FROM ogretmenler ORDER BY ad').all().map(o => ({
+    ...o,
+    davet: o.davet_son > simdi() ? o.davet : null,
+    cihaz: sayi("SELECT COUNT(*) n FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?", o.id),
+    anahtar: sayi('SELECT COUNT(*) n FROM anahtarlar WHERE ogretmen_id = ?', o.id),
+    ders: sayi('SELECT COUNT(*) n FROM program WHERE ogretmen_ad = ?', o.ad)
+  }));
+  const tahtalar = db.prepare('SELECT * FROM tahtalar ORDER BY ad').all().map(t => ({
+    ...tahtaBilgi(t), ip: cAl(t.id).ip, kurulum: t.kurulum_son > simdi() ? t.kurulum : null
+  }));
+  const gunluk = db.prepare(`SELECT g.*, t.ad tahta, o.ad ogretmen FROM gunluk g
+    LEFT JOIN tahtalar t ON t.id = g.tahta_id LEFT JOIN ogretmenler o ON o.id = g.ogretmen_id
+    ORDER BY g.zaman DESC LIMIT 200`).all();
+  return {
+    okul: ayarAl('okul_adi', 'Okulum'), sunucu: origin(req), ajan_surumu: ajanSurumu(),
+    ogretmenler, tahtalar, gunluk, zil: zilListesi(),
+    siniflar: db.prepare('SELECT DISTINCT sinif FROM program ORDER BY sinif').all().map(r => r.sinif)
+  };
+});
+
+yol('POST', '/api/yonetim/ayar', ({ req, b }) => {
+  yonetici(req);
+  const ad = metin(b.okul_adi, 80);
+  if (!ad) hata(400, 'Okul adı boş olamaz.');
+  ayarYaz('okul_adi', ad); veriDegisti();
+  return { ok: true };
+});
+
+yol('POST', '/api/yonetim/ogretmen', ({ req, b }) => {
+  yonetici(req);
+  const ad = metin(b.ad, 80).toLocaleUpperCase('tr-TR');
+  if (!ad) hata(400, 'Ad boş olamaz.');
+  if (db.prepare('SELECT 1 FROM ogretmenler WHERE ad = ?').get(ad)) hata(409, 'Bu adla bir öğretmen zaten var.');
+  db.prepare('INSERT INTO ogretmenler(ad, brans, gizli, olusturma) VALUES(?,?,?,?)').run(ad, metin(b.brans, 60), crypto.randomBytes(20).toString('hex'), simdi());
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('POST', '/api/yonetim/ogretmen/:id/davet', ({ req, params }) => {
+  yonetici(req);
+  const kod = kisaKod(8);
+  const r = db.prepare('UPDATE ogretmenler SET davet = ?, davet_son = ? WHERE id = ?').run(kod, simdi() + 7 * 86400e3, Number(params.id));
+  if (!r.changes) hata(404, 'Öğretmen bulunamadı.');
+  return { davet: kod, link: `${origin(req)}/#davet=${kod}` };
+});
+
+yol('POST', '/api/yonetim/ogretmen/:id/sifirla', ({ req, params }) => {
+  yonetici(req);
+  const id = Number(params.id);
+  islem(() => {
+    db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
+    db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
+    db.prepare('UPDATE ogretmenler SET gizli = ? WHERE id = ?').run(crypto.randomBytes(20).toString('hex'), id);
+    gunlukYaz({ ogretmen_id: id, olay: 'cihazları sıfırlandı', yontem: 'yönetici' });
+  });
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('DELETE', '/api/yonetim/ogretmen/:id', ({ req, params }) => {
+  yonetici(req);
+  const id = Number(params.id);
+  islem(() => {
+    db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
+    db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
+    db.prepare('DELETE FROM ogretmenler WHERE id = ?').run(id);
+  });
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('POST', '/api/yonetim/tahta', ({ req, b }) => {
+  yonetici(req);
+  const ad = metin(b.ad, 40), sinif = metin(b.sinif ?? b.ad, 40);
+  if (!ad) hata(400, 'Tahta adı boş olamaz.');
+  if (db.prepare('SELECT 1 FROM tahtalar WHERE ad = ?').get(ad)) hata(409, 'Bu adla bir tahta zaten var.');
+  db.prepare('INSERT INTO tahtalar(ad, sinif, olusturma) VALUES(?,?,?)').run(ad, sinif, simdi());
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('POST', '/api/yonetim/tahta/:id/kurulum', ({ req, params }) => {
+  yonetici(req);
+  const kod = kisaKod(8);
+  const r = db.prepare('UPDATE tahtalar SET kurulum = ?, kurulum_son = ? WHERE id = ?').run(kod, simdi() + 2 * 86400e3, Number(params.id));
+  if (!r.changes) hata(404, 'Tahta bulunamadı.');
+  return { kod, komut: `wget -qO- ${origin(req)}/kur.sh | bash -s ${kod}` };
+});
+
+yol('DELETE', '/api/yonetim/tahta/:id', ({ req, params }) => {
+  yonetici(req);
+  db.prepare('DELETE FROM tahtalar WHERE id = ?').run(Number(params.id));
+  canli.delete(Number(params.id));
+  veriDegisti();
+  return { ok: true };
+});
+
+yol('POST', '/api/yonetim/tahta/:id/komut', async ({ req, params, b }) => {
+  yonetici(req);
+  const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(params.id));
+  if (!t) hata(404, 'Tahta bulunamadı.');
+  if (!OLAY_ADI[b.komut]) hata(400, 'Geçersiz komut.');
+  return komutIlet(t, b.komut, null, 'yönetici');
+});
+
+yol('POST', '/api/yonetim/acil-kod', ({ req, b }) => {
+  yonetici(req);
+  const nonce = String(b.nonce || '').replace(/\D/g, '');
+  if (nonce.length !== 6) hata(400, 'Tahtadaki 6 haneli sayıyı girin.');
+  if (!db.prepare('SELECT 1 FROM tahtalar WHERE id = ?').get(Number(b.tahta_id))) hata(404, 'Tahta bulunamadı.');
+  gunlukYaz({ tahta_id: Number(b.tahta_id), olay: 'acil kod üretildi', yontem: 'yönetici' });
+  return { kod: gv.kodHesapla(ayarAl('acil_gizli'), Number(b.tahta_id), nonce) };
+});
+
+const GUN_NO = { 'pazartesi': 1, 'salı': 2, 'çarşamba': 3, 'perşembe': 4, 'cuma': 5, 'cumartesi': 6, 'pazar': 7 };
+const saatAyikla = s => (String(s).match(/(\d{1,2})[:.](\d{2})\s*-\s*(\d{1,2})[:.](\d{2})/) || []).slice(1).map(x => x.padStart(2, '0'));
+
+/** Dijital pano yedeğinden (bellTimes, schedule, teacherInfo) zil saatlerini, programı ve öğretmenleri alır. */
+yol('POST', '/api/yonetim/ice-aktar', ({ req, b }) => {
+  yonetici(req);
+  const zil = Object.entries(b.bellTimes || {}).map(([no, s]) => { const p = saatAyikla(s); return p.length === 4 && { no: Number(no), bas: `${p[0]}:${p[1]}`, bit: `${p[2]}:${p[3]}` }; }).filter(Boolean);
+  const satirlar = [];
+  for (const [sinif, dersler] of Object.entries(b.schedule || {})) {
+    for (const d of Array.isArray(dersler) ? dersler : []) {
+      const gun = GUN_NO[String(d.day || '').toLocaleLowerCase('tr-TR')];
+      if (!gun || !Number(d.period) || !d.subject) continue;
+      satirlar.push([metin(sinif, 40), gun, Number(d.period), metin(d.subject, 80), metin(d.teacher, 80).toLocaleUpperCase('tr-TR')]);
+    }
+  }
+  if (!zil.length || !satirlar.length) hata(400, 'Dosyada zil saatleri ya da ders programı bulunamadı.');
+  const brans = b.teacherInfo || {};
+  const sonuc = islem(() => {
+    db.exec('DELETE FROM zil; DELETE FROM program');
+    for (const z of zil) db.prepare('INSERT INTO zil(ders_no, bas, bit) VALUES(?,?,?)').run(z.no, z.bas, z.bit);
+    const ekle = db.prepare('INSERT INTO program(sinif, gun, ders_no, ders, ogretmen_ad) VALUES(?,?,?,?,?)');
+    for (const s of satirlar) ekle.run(...s);
+    let yeniOgretmen = 0, yeniTahta = 0;
+    for (const ad of new Set(satirlar.map(s => s[4]).filter(Boolean))) {
+      if (db.prepare('SELECT 1 FROM ogretmenler WHERE ad = ?').get(ad)) continue;
+      const br = Object.entries(brans).find(([k]) => k.toLocaleUpperCase('tr-TR') === ad)?.[1]?.branch || '';
+      db.prepare('INSERT INTO ogretmenler(ad, brans, gizli, olusturma) VALUES(?,?,?,?)').run(ad, metin(br, 60), crypto.randomBytes(20).toString('hex'), simdi());
+      yeniOgretmen++;
+    }
+    if (b.tahtaOlustur) for (const sinif of new Set(satirlar.map(s => s[0]))) {
+      if (db.prepare('SELECT 1 FROM tahtalar WHERE sinif = ? OR ad = ?').get(sinif, sinif)) continue;
+      db.prepare('INSERT INTO tahtalar(ad, sinif, olusturma) VALUES(?,?,?)').run(sinif, sinif, simdi());
+      yeniTahta++;
+    }
+    return { zil: zil.length, ders: satirlar.length, yeniOgretmen, yeniTahta };
+  });
+  veriDegisti();
+  return sonuc;
+});
+
+// ---------- dosyalar ----------
+const TURLER = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json',
+  '.pyz': 'application/octet-stream', '.sh': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8'
+};
+const GUVENLIK = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' };
+
+function dosyaGonder(res, dosya, donustur) {
+  fs.readFile(dosya, (e, icerik) => {
+    if (e) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Bulunamadı'); }
+    res.writeHead(200, { 'Content-Type': TURLER[path.extname(dosya)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...GUVENLIK });
+    res.end(donustur ? donustur(icerik.toString('utf8')) : icerik);
+  });
+}
+
+function statik(req, res, yolAdi) {
+  if (yolAdi === '/' || yolAdi === '/k') return dosyaGonder(res, path.join(PUBLIC, 'index.html'));
+  if (yolAdi === '/yonetim') return dosyaGonder(res, path.join(PUBLIC, 'yonetim.html'));
+  if (yolAdi === '/kur.sh') return dosyaGonder(res, path.join(AJAN, 'kur.sh'), s => s.replaceAll('__SUNUCU__', origin(req)));
+  if (yolAdi === '/ajan/tahta-anahtari.pyz') return dosyaGonder(res, path.join(AJAN, 'dist', 'tahta-anahtari.pyz'));
+  const dosya = path.normalize(path.join(PUBLIC, decodeURIComponent(yolAdi)));
+  if (!dosya.startsWith(PUBLIC + path.sep)) { res.writeHead(403); return res.end(); }
+  dosyaGonder(res, dosya);
+}
+
+function govdeOku(req, sinir = 1_000_000) {
+  return new Promise((coz, red) => {
+    let boyut = 0; const parcalar = [];
+    req.on('data', p => { boyut += p.length; if (boyut > sinir) { red(new HttpHata(413, 'Gönderilen veri çok büyük.')); req.destroy(); } else parcalar.push(p); });
+    req.on('end', () => {
+      if (!parcalar.length) return coz({});
+      try { coz(JSON.parse(Buffer.concat(parcalar).toString('utf8'))); } catch { red(new HttpHata(400, 'Geçersiz veri.')); }
+    });
+    req.on('error', red);
+  });
+}
+
+const sunucu = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (!url.pathname.startsWith('/api/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+    return statik(req, res, url.pathname);
+  }
+  const cevap = (kod, nesne, ek = {}) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.writeHead(kod, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...GUVENLIK, ...ek });
+    res.end(JSON.stringify(nesne));
+  };
+  try {
+    let eslesen, params;
+    for (const y of yollar) {
+      const m = url.pathname.match(y.desen);
+      if (m) { if (y.yontem === req.method) { eslesen = y; params = m.groups || {}; break; } eslesen ??= null; }
+    }
+    if (!eslesen) hata(eslesen === null ? 405 : 404, 'Bulunamadı.');
+    // Tarayıcıdan gelen yazma isteklerinde başka siteden gönderimi engelle
+    if (req.method !== 'GET' && req.headers.origin && req.headers.origin !== origin(req)) hata(403, 'İzin verilmeyen kaynak.');
+    const b = req.method === 'GET' ? {} : await govdeOku(req);
+    const sonuc = await eslesen.isleyici({ req, res, b, params, query: Object.fromEntries(url.searchParams) });
+    if (req.method !== 'GET') {
+      try { await flush(); }
+      catch (e) { console.error('Turso kayıt hatası:', e.message); hata(503, 'Şu anda kaydedilemedi, birazdan tekrar deneyin.'); }
+    }
+    const { $cerez, ...govde } = sonuc || {};
+    cevap(200, govde, $cerez ? { 'Set-Cookie': $cerez } : {});
+  } catch (e) {
+    if (!(e instanceof HttpHata)) console.error(e);
+    cevap(e.kod || 500, { hata: e instanceof HttpHata ? e.message : 'Sunucu hatası.' });
+  }
+});
+
+await hazir;
+if (!ayarAl('acil_gizli')) ayarYaz('acil_gizli', crypto.randomBytes(20).toString('hex'));
+if (!ayarAl('veri_surumu')) ayarYaz('veri_surumu', simdi());
+yoneticiSifresi();
+// Eski kayıtları temizle: 180 günden eski günlük, 90 gündür kullanılmayan oturum
+setInterval(() => {
+  db.prepare('DELETE FROM gunluk WHERE zaman < ?').run(simdi() - 180 * 86400e3);
+  db.prepare('DELETE FROM oturumlar WHERE son_kullanim < ?').run(simdi() - 90 * 86400e3);
+  flush().catch(() => {});
+}, 6 * 3600e3).unref();
+await flush();
+
+process.on('SIGTERM', () => flush().catch(e => console.error(e.message)).finally(() => process.exit(0)));
+sunucu.listen(PORT, () => {
+  console.log(`Tahta Anahtarı çalışıyor → http://localhost:${PORT}  (yönetim: /yonetim)`);
+  if (!process.env.YONETICI_SIFRESI) console.log(`Yönetici şifresi: data/yonetici_sifresi.txt`);
+});

@@ -1,0 +1,11 @@
+{
+  "name": "tahta-anahtari",
+  "version": "0.1.0",
+  "description": "Akıllı tahtayı öğretmenin telefonundan açıp kilitleme — bağımlılıksız Node.js + SQLite",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.15" },
+  "scripts": {
+    "start": "node --use-system-ca --disable-warning=ExperimentalWarning server.js"
+  }
+}

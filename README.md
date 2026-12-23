@@ -1,0 +1,59 @@
+# Tahta Anahtarı
+
+Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen sistem.
+
+| Parça | Yer | Ne yapar |
+|---|---|---|
+| Sunucu | `sunucu/` | Node.js (bağımlılıksız) + SQLite. Render'da çalışır, veriler Turso'da kalıcıdır. |
+| Öğretmen uygulaması | `sunucu/public/index.html` | Telefona "ana ekrana ekle" ile kurulan web uygulaması (PWA). |
+| Yönetim paneli | `sunucu/public/yonetim.html` | `/yonetim` adresi: öğretmen, tahta, program, günlük. |
+| Tahta ajanı | `ajan/` | Pardus'ta çalışan kilit ekranı (Python + tkinter). `dist/tahta-anahtari.pyz` tek dosya. |
+
+## Özellikler (sürüm 0.1)
+
+- Davet karekodu ya da koduyla okula bağlanma (7 gün geçerli, tek kullanımlık). Telefonu bağlı olmayan öğretmenlere toplu davet kartı yazdırma.
+- Tahtayı telefondan açma, kilitleme, süreyi 15 dk uzatma. İsteğe bağlı Face ID / parmak izi doğrulaması.
+- **İnternetsiz açma:** tahta karekod + 6 haneli sayı gösterir. Telefon öğretmene özel anahtarla kodu hesaplar, tahta ağ olmadan doğrular. 5 yanlış denemede tuş takımı 60 sn kilitlenir.
+- Yöneticiye acil kod (her üretim günlüğe yazılır).
+- Kendiliğinden kilitlenme: ders bitiminden 5 dk sonra. Ders saati dışında açılırsa 30 dk sonra.
+- Kilit ekranında saat, ders ilerleme halkası, sınıfın günlük programı.
+- Öğretmenin günlük ve haftalık programı, şu anki ve sıradaki ders kartı.
+- Dijital pano yedeğinden (.json) zil saatleri, program ve öğretmenleri içe aktarma.
+- Günlük: kim, hangi tahtayı, ne zaman, hangi yöntemle açtı.
+- Ajan kendini günceller: sunucuya yeni `.pyz` yüklenince tahtalar kilitliyken yeni sürüme geçer.
+
+## Yerelde çalıştırma
+
+```
+cd sunucu
+node --use-system-ca server.js
+```
+
+Adresler: `http://localhost:8090` (öğretmen), `http://localhost:8090/yonetim` (şifre `sunucu/data/yonetici_sifresi.txt`).
+Face ID yalnızca HTTPS'te ya da `localhost`'ta çalışır.
+
+Ajanı Windows'ta denemek için: `set TAHTA_DIZIN=...` ile ayrı bir klasör verin, sonra
+`python ajan/dist/tahta-anahtari.pyz --kur http://localhost:8090 KOD` ve `python ajan/dist/tahta-anahtari.pyz --pencere` komutlarını çalıştırın (pencereden Esc ile çıkılır).
+
+## Yayına alma (Render + Turso)
+
+1. Turso'da yeni bir veritabanı açın (tahmin ligininkini kullanmayın). Adresini ve erişim anahtarını alın.
+2. Bu klasörü yeni bir GitHub deposuna yükleyin.
+3. Render → New → Blueprint ile depoyu seçin. `render.yaml` hazırdır. `TURSO_DATABASE_URL` ve `TURSO_AUTH_TOKEN` değerlerini girin.
+4. Yönetici şifresi Render → Environment → `YONETICI_SIFRESI` alanındadır.
+
+## Okulda kurulum
+
+1. `/yonetim` → Ders programı → dijital pano yedeğini içe aktarın. Tahtalar ve öğretmenler kendiliğinden oluşur.
+2. Tahtalar → ilgili tahtada **Kurulum** → komutu kopyalayın. Tahtada Uçbirim'i açıp komutu yapıştırın.
+3. Öğretmenler → **davet kartı yazdır** → kartları dağıtın. Öğretmen kartı telefon kamerasıyla okutur, Ayarlar'dan Face ID'yi açar.
+
+## Ajanı güncelleme
+
+`ajan/src/__main__.py` içindeki `SURUM` değerini artırın, `python ajan/derle.py` çalıştırın, yayına gönderin.
+
+## Notlar
+
+- Tahta kimliği ve öğretmen anahtarları tahtada `~/.config/tahta-anahtari/` klasöründe (izin 600) durur.
+- Ajan kapanırsa `calistir.sh` onu 3 sn sonra yeniden ve **kilitli** başlatır.
+- Komutlar 60 sn içinde tahtaya ulaşmazsa çalıştırılmaz (geç açılma olmaz).

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: tahta-anahtari
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: sunucu
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/saglik
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: YONETICI_SIFRESI
+        generateValue: true

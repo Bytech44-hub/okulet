@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tahta Anahtarı – Yönetim</title>
+<link rel="icon" href="/ikon.svg" type="image/svg+xml">
+<style>
+:root { --lacivert:#16224a; --lacivert2:#24357a; --turuncu:#f26b1d; --zemin:#f3f5fa; --cizgi:#e3e7f0; --soluk:#66708a; --yesil:#15955b; --kirmizi:#d23a3a; --sari:#c98a06;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#172033; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--zemin); font-size:15px; }
+button { font:inherit; cursor:pointer; border:0; }
+input, select { font:inherit; padding:9px 12px; border:1px solid var(--cizgi); border-radius:10px; background:#fff; }
+header { background:linear-gradient(160deg,var(--lacivert),var(--lacivert2)); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:14px; }
+header img { width:36px; height:36px; }
+header .ad { font-weight:700; font-size:17px; }
+header .alt { font-size:12px; opacity:.75; }
+header .sag { margin-left:auto; display:flex; gap:8px; align-items:center; }
+nav { display:flex; gap:4px; padding:0 24px; background:#fff; border-bottom:1px solid var(--cizgi); overflow-x:auto; }
+nav button { background:none; padding:14px 16px; color:var(--soluk); font-weight:600; border-bottom:3px solid transparent; white-space:nowrap; }
+nav button.secili { color:var(--lacivert2); border-color:var(--turuncu); }
+main { padding:20px 24px 60px; max-width:1200px; margin:0 auto; }
+.kart { background:#fff; border-radius:16px; box-shadow:0 1px 2px rgba(20,30,60,.06),0 4px 16px rgba(20,30,60,.05); padding:18px; margin-bottom:16px; }
+.kart h3 { margin:0 0 12px; font-size:16px; }
+.satir { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.dugme { display:inline-flex; align-items:center; gap:6px; padding:9px 14px; border-radius:10px; font-weight:600; background:var(--lacivert2); color:#fff; font-size:14px; }
+.dugme.turuncu { background:var(--turuncu); }
+.dugme.ikincil { background:#eef1f7; color:var(--lacivert); }
+.dugme.tehlike { background:#fbeaea; color:var(--kirmizi); }
+.dugme.kucuk { padding:6px 10px; font-size:13px; }
+.dugme:disabled { opacity:.5; }
+table { width:100%; border-collapse:collapse; }
+th { text-align:left; font-size:12px; color:var(--soluk); font-weight:600; padding:8px 10px; border-bottom:1px solid var(--cizgi); }
+td { padding:10px; border-bottom:1px solid var(--cizgi); vertical-align:middle; }
+tr:last-child td { border-bottom:0; }
+td.islem { text-align:right; white-space:nowrap; }
+td.islem .dugme { margin-left:4px; }
+.durum { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:3px 9px; border-radius:99px; background:#eef1f7; color:var(--soluk); white-space:nowrap; }
+.durum::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
+.durum.acik { background:#e3f6ec; color:var(--yesil); }
+.durum.kilitli { background:#eaeefa; color:var(--lacivert2); }
+.durum.cevrimdisi { background:#f4eee2; color:var(--sari); }
+.soluk { color:var(--soluk); font-size:13px; }
+.ozetler { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:16px; }
+.ozetler .kart { margin:0; }
+.ozetler b { display:block; font-size:28px; }
+.giris { max-width:360px; margin:12vh auto; text-align:center; }
+.giris img { width:64px; }
+.giris input { width:100%; margin:14px 0 10px; text-align:center; }
+.modal-zemin { position:fixed; inset:0; background:rgba(15,20,40,.5); display:grid; place-items:center; z-index:20; padding:16px; }
+.modal { background:#fff; border-radius:18px; padding:22px; width:min(520px,100%); max-height:90vh; overflow:auto; }
+.modal h3 { margin-top:0; }
+.kodyazi { font-family:ui-monospace,Consolas,monospace; font-size:28px; font-weight:800; letter-spacing:.15em; text-align:center; background:#eef1f7; padding:12px; border-radius:12px; margin:10px 0; color:var(--lacivert); }
+pre.komut { background:#0f172a; color:#e2e8f0; padding:12px; border-radius:10px; white-space:pre-wrap; word-break:break-all; font-size:13px; }
+.qr { display:flex; justify-content:center; margin:8px 0; }
+.qr svg { width:200px; height:200px; }
+#bildirim { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); z-index:30; }
+#bildirim div { background:#1b2340; color:#fff; padding:12px 18px; border-radius:12px; box-shadow:0 6px 24px rgba(0,0,0,.25); }
+#bildirim div.hata { background:#a52828; }
+.davet-kartlari { display:none; }
+@media print {
+  body > *:not(.davet-kartlari) { display:none !important; }
+  .davet-kartlari { display:grid; grid-template-columns:1fr 1fr; gap:10mm; }
+  .davet-kart { border:1px dashed #999; border-radius:4mm; padding:6mm; text-align:center; break-inside:avoid; font-family:system-ui,sans-serif; }
+  .davet-kart svg { width:40mm; height:40mm; }
+  .davet-kart .k { font-family:monospace; font-size:16pt; font-weight:800; letter-spacing:.12em; }
+}
+</style>
+</head>
+<body>
+<div id="kok"></div>
+<div id="bildirim"></div>
+<div class="davet-kartlari" id="yazdirAlani"></div>
+<script src="/lib/qrcode.js"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const k = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const DURUM = { acik:'Açık', kilitli:'Kilitli', cevrimdisi:'Çevrimdışı' };
+const S = { veri:null, sekme:'tahtalar', girisli:true };
+
+function bildir(m, hata) { $('#bildirim').innerHTML = `<div class="${hata?'hata':''}">${k(m)}</div>`; clearTimeout(bildir.t); bildir.t = setTimeout(() => $('#bildirim').innerHTML = '', 4000); }
+
+async function api(yol, govde, yontem) {
+  const r = await fetch(yol, { method: yontem || (govde === undefined ? 'GET' : 'POST'), headers: { 'Content-Type':'application/json' }, body: govde === undefined ? undefined : JSON.stringify(govde) });
+  const v = await r.json().catch(() => ({}));
+  if (r.status === 401 && yol !== '/api/yonetim/giris') { S.girisli = false; ciz(); throw new Error(v.hata); }
+  if (!r.ok) throw new Error(v.hata || 'Sunucuya ulaşılamadı.');
+  return v;
+}
+
+async function yukle() {
+  try { S.veri = await api('/api/yonetim/ozet'); S.girisli = true; ciz(); } catch { /* giriş ekranı */ }
+}
+
+const zaman = ms => ms ? new Date(ms).toLocaleString('tr-TR', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : '—';
+const once = ms => { if (!ms) return 'hiç'; const s = (Date.now() - ms) / 1000; return s < 60 ? 'az önce' : s < 3600 ? Math.round(s/60) + ' dk önce' : s < 86400 ? Math.round(s/3600) + ' sa önce' : zaman(ms); };
+const qrSvg = (metin, boyut = 4) => { const q = qrcode(0, 'M'); q.addData(metin); q.make(); return q.createSvgTag({ cellSize: boyut, margin: 2, scalable: true }); };
+
+function modal(html) {
+  const z = document.createElement('div'); z.className = 'modal-zemin';
+  z.innerHTML = `<div class="modal">${html}<div class="satir" style="justify-content:flex-end;margin-top:16px"><button class="dugme ikincil" data-kapat>Kapat</button></div></div>`;
+  z.addEventListener('click', e => { if (e.target === z || e.target.closest('[data-kapat]')) z.remove(); });
+  document.body.append(z); return z;
+}
+
+// ---------- sayfalar ----------
+function girisEkrani() {
+  return `<form class="giris kart" id="girisForm"><img src="/ikon.svg" alt=""><h2>Tahta Anahtarı</h2><div class="soluk">Yönetim paneli</div>
+    <input type="password" id="sifre" placeholder="Yönetici şifresi" autofocus required><button class="dugme turuncu" style="width:100%;justify-content:center">Giriş</button></form>`;
+}
+
+function tahtalar() {
+  const v = S.veri, t = v.tahtalar;
+  const say = d => t.filter(x => x.durum === d).length;
+  const sinifSecenek = v.siniflar.filter(s => !t.some(x => x.sinif === s)).map(s => `<option>${k(s)}</option>`).join('');
+  return `<div class="ozetler">
+      <div class="kart"><span class="soluk">Toplam tahta</span><b>${t.length}</b></div>
+      <div class="kart"><span class="soluk">Açık</span><b style="color:var(--yesil)">${say('acik')}</b></div>
+      <div class="kart"><span class="soluk">Kilitli</span><b style="color:var(--lacivert2)">${say('kilitli')}</b></div>
+      <div class="kart"><span class="soluk">Çevrimdışı / kurulmadı</span><b style="color:var(--sari)">${say('cevrimdisi')}</b></div>
+    </div>
+    <div class="kart"><h3>Tahta ekle</h3><form class="satir" id="tahtaForm">
+      <input id="tahtaAd" placeholder="Tahta adı (örn. 6-A)" list="sinifListe" required><datalist id="sinifListe">${sinifSecenek}</datalist>
+      <input id="tahtaSinif" placeholder="Programdaki sınıf (boşsa adıyla aynı)">
+      <button class="dugme">Ekle</button></form>
+      <div class="soluk" style="margin-top:8px">Sınıf adı ders programındakiyle aynı olmalı (örn. 6-A). Program içe aktarılırken tahtalar kendiliğinden de oluşturulabilir.</div></div>
+    <div class="kart"><table><thead><tr><th>Tahta</th><th>Durum</th><th>Son bağlantı</th><th>Ajan</th><th></th></tr></thead><tbody>
+    ${t.map(x => `<tr><td><b>${k(x.ad)}</b>${x.sinif !== x.ad ? `<div class="soluk">Sınıf: ${k(x.sinif)}</div>` : ''}</td>
+      <td>${x.kurulu ? `<span class="durum ${x.durum}">${DURUM[x.durum]}${x.durum === 'acik' && x.kilit_zamani ? ' · ' + new Date(x.kilit_zamani).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}) + "'e kadar" : ''}</span>` : '<span class="durum">Kurulmadı</span>'}</td>
+      <td class="soluk">${once(x.son_gorulme)}${x.ip ? `<br>${k(x.ip)}` : ''}</td>
+      <td class="soluk">${k(x.surum || '—')}</td>
+      <td class="islem">
+        ${x.durum === 'kilitli' ? `<button class="dugme kucuk turuncu" data-tkomut="ac" data-id="${x.id}">Aç</button>` : ''}
+        ${x.durum === 'acik' ? `<button class="dugme kucuk" data-tkomut="kilitle" data-id="${x.id}">Kilitle</button>` : ''}
+        <button class="dugme kucuk ikincil" data-acil="${x.id}">Acil kod</button>
+        <button class="dugme kucuk ikincil" data-kurulum="${x.id}">${x.kurulu ? 'Yeniden kur' : 'Kurulum'}</button>
+        <button class="dugme kucuk tehlike" data-tahtasil="${x.id}">Sil</button></td></tr>`).join('') || '<tr><td colspan="5" class="soluk">Henüz tahta yok.</td></tr>'}
+    </tbody></table></div>`;
+}
+
+function ogretmenler() {
+  const o = S.veri.ogretmenler;
+  const bagsiz = o.filter(x => !x.cihaz).length;
+  return `<div class="kart"><h3>Öğretmen ekle</h3><form class="satir" id="ogrForm">
+      <input id="ogrAd" placeholder="Ad Soyad" required style="min-width:240px"><input id="ogrBrans" placeholder="Branş">
+      <button class="dugme">Ekle</button></form>
+      <div class="soluk" style="margin-top:8px">Ad, ders programındaki adla aynı yazılmalı; uygulama öğretmenin derslerini bu adla bulur.</div></div>
+    <div class="kart"><div class="satir" style="justify-content:space-between;margin-bottom:8px"><h3 style="margin:0">Öğretmenler (${o.length})</h3>
+      ${bagsiz ? `<button class="dugme turuncu" data-eylem="topluDavet">Telefonu bağlı olmayan ${bagsiz} öğretmene davet kartı yazdır</button>` : ''}</div>
+    <table><thead><tr><th>Ad</th><th>Branş</th><th>Ders</th><th>Telefon</th><th>Face ID</th><th></th></tr></thead><tbody>
+    ${o.map(x => `<tr><td><b>${k(x.ad)}</b>${x.davet ? `<div class="soluk">Bekleyen davet: ${k(x.davet)}</div>` : ''}</td><td class="soluk">${k(x.brans)}</td>
+      <td>${x.ders}</td><td>${x.cihaz ? `<span class="durum acik">${x.cihaz} cihaz</span>` : '<span class="durum">Bağlı değil</span>'}</td>
+      <td>${x.anahtar ? '<span class="durum acik">Etkin</span>' : '<span class="soluk">—</span>'}</td>
+      <td class="islem"><button class="dugme kucuk" data-davet="${x.id}">Davet</button>
+        ${x.cihaz || x.anahtar ? `<button class="dugme kucuk ikincil" data-sifirla="${x.id}">Cihazları sıfırla</button>` : ''}
+        <button class="dugme kucuk tehlike" data-ogrsil="${x.id}">Sil</button></td></tr>`).join('') || '<tr><td colspan="6" class="soluk">Henüz öğretmen yok. Ders programını içe aktarınca öğretmenler kendiliğinden eklenir.</td></tr>'}
+    </tbody></table></div>`;
+}
+
+function program() {
+  const v = S.veri;
+  return `<div class="kart"><h3>Ders programını içe aktar</h3>
+    <div class="soluk">Dijital panonun yönetim panelinden aldığınız yedek dosyasını (.json) seçin. Zil saatleri, sınıfların ders programı ve öğretmenler alınır. Mevcut program silinip yerine yenisi yazılır; öğretmenlerin telefon bağlantıları korunur.</div>
+    <div class="satir" style="margin-top:12px"><input type="file" id="dosya" accept=".json,application/json">
+      <label class="satir" style="gap:6px"><input type="checkbox" id="tahtaOlustur" checked> Her sınıf için tahta kaydı oluştur</label>
+      <button class="dugme turuncu" data-eylem="iceAktar">İçe aktar</button></div></div>
+    <div class="kart"><h3>Zil saatleri</h3>${v.zil.length ? `<table><tbody>${v.zil.map(z => `<tr><td>${z.ders_no}. ders</td><td>${z.bas} – ${z.bit}</td></tr>`).join('')}</tbody></table>` : '<div class="soluk">Henüz program yüklenmedi.</div>'}</div>
+    <div class="kart"><h3>Sınıflar (${v.siniflar.length})</h3><div class="soluk">${v.siniflar.map(k).join(', ') || '—'}</div></div>`;
+}
+
+function gunluk() {
+  return `<div class="kart"><h3>Son 200 olay</h3><table><thead><tr><th>Zaman</th><th>Tahta</th><th>Kim</th><th>Olay</th><th>Yöntem</th><th>Ayrıntı</th></tr></thead><tbody>
+    ${S.veri.gunluk.map(g => `<tr><td class="soluk">${zaman(g.zaman)}</td><td>${k(g.tahta || '')}</td><td>${k(g.ogretmen || (g.yontem === 'yönetici' ? 'Yönetici' : ''))}</td><td><b>${k(g.olay)}</b></td><td class="soluk">${k(g.yontem)}</td><td class="soluk">${k(g.ayrinti)}</td></tr>`).join('') || '<tr><td colspan="6" class="soluk">Kayıt yok.</td></tr>'}
+    </tbody></table></div>`;
+}
+
+function ayarlar() {
+  return `<div class="kart"><h3>Okul</h3><form class="satir" id="ayarForm"><input id="okulAdi" value="${k(S.veri.okul)}" style="min-width:300px" required><button class="dugme">Kaydet</button></form></div>
+    <div class="kart"><h3>Öğretmen uygulamasının adresi</h3><div class="soluk">Öğretmenler davet karekodunu okutarak bu adrese bağlanır.</div><pre class="komut">${k(S.veri.sunucu)}</pre></div>
+    <div class="kart"><h3>Tahta ajanı</h3><div class="soluk">Sunucudaki sürüm: <b>${k(S.veri.ajan_surumu || 'derlenmemiş')}</b>. Tahtalar kilitliyken yeni sürüme kendiliğinden güncellenir.</div></div>`;
+}
+
+function ciz() {
+  const kok = $('#kok');
+  if (!S.girisli) return kok.innerHTML = girisEkrani();
+  if (!S.veri) return kok.innerHTML = '';
+  const sekmeler = [['tahtalar','Tahtalar'],['ogretmenler','Öğretmenler'],['program','Ders programı'],['gunluk','Günlük'],['ayarlar','Ayarlar']];
+  const odak = document.activeElement?.id;
+  if (odak && ['tahtaAd','tahtaSinif','ogrAd','ogrBrans','okulAdi'].includes(odak) && document.activeElement.value) return; // yazarken yenileme
+  kok.innerHTML = `<header><img src="/ikon.svg" alt=""><div><div class="ad">${k(S.veri.okul)}</div><div class="alt">Tahta Anahtarı · Yönetim</div></div>
+    <div class="sag"><button class="dugme ikincil kucuk" data-eylem="cikis">Çıkış</button></div></header>
+    <nav>${sekmeler.map(([a,b]) => `<button data-sekme="${a}" class="${S.sekme===a?'secili':''}">${b}</button>`).join('')}</nav>
+    <main>${({ tahtalar, ogretmenler, program, gunluk, ayarlar })[S.sekme]()}</main>`;
+  if (odak && $('#' + odak)) $('#' + odak).focus();
+}
+
+// ---------- işlemler ----------
+async function davetOlustur(id) {
+  const ogr = S.veri.ogretmenler.find(o => o.id === id);
+  const r = await api(`/api/yonetim/ogretmen/${id}/davet`, {});
+  modal(`<h3>${k(ogr.ad)} için davet</h3>
+    <div class="soluk">Öğretmen bu karekodu telefon kamerasıyla okutsun ya da uygulamada kodu girsin. Kod 7 gün geçerli ve tek kullanımlık.</div>
+    <div class="qr">${qrSvg(r.link)}</div><div class="kodyazi">${k(r.davet)}</div>
+    <div class="soluk" style="text-align:center">${k(S.veri.sunucu)}</div>`);
+  yukle();
+}
+
+async function topluDavet() {
+  const liste = S.veri.ogretmenler.filter(o => !o.cihaz);
+  if (!confirm(`${liste.length} öğretmen için yeni davet kodu oluşturulup yazdırılsın mı? Önceki bekleyen kodları geçersiz olur.`)) return;
+  const kartlar = [];
+  for (const o of liste) {
+    const r = await api(`/api/yonetim/ogretmen/${o.id}/davet`, {});
+    kartlar.push(`<div class="davet-kart"><div style="font-weight:700;font-size:13pt">${k(o.ad)}</div><div style="font-size:10pt;color:#555">${k(S.veri.okul)} · Tahta Anahtarı</div>
+      ${qrSvg(r.link, 3)}<div class="k">${k(r.davet)}</div><div style="font-size:9pt;color:#555">Telefon kamerasıyla okutun. 7 gün geçerli, tek kullanımlık.</div></div>`);
+  }
+  $('#yazdirAlani').innerHTML = kartlar.join('');
+  await yukle();
+  setTimeout(() => print(), 100);
+}
+
+async function kurulum(id) {
+  const t = S.veri.tahtalar.find(x => x.id === id);
+  const r = await api(`/api/yonetim/tahta/${id}/kurulum`, {});
+  modal(`<h3>${k(t.ad)} tahtasına kurulum</h3>
+    <ol class="soluk" style="padding-left:18px;line-height:1.6">
+      <li>Tahtada (Pardus) <b>Uçbirim</b>'i açın.</li>
+      <li>Aşağıdaki komutu yazıp Enter'a basın. Yönetici şifresi sorulursa girin.</li>
+      <li>Birkaç saniye sonra kilit ekranı açılır; kurulum bitmiştir.</li></ol>
+    <pre class="komut" id="kurKomut">${k(r.komut)}</pre>
+    <div class="satir"><button class="dugme" data-kopyala="kurKomut">Komutu kopyala</button><span class="soluk">Kod 2 gün geçerli: <b>${k(r.kod)}</b></span></div>
+    ${t.kurulu ? '<p class="soluk">Bu tahta zaten kurulu. Yeni kurulum yapılınca eski kayıt geçersiz olur.</p>' : ''}`);
+  yukle();
+}
+
+function acilKod(id) {
+  const t = S.veri.tahtalar.find(x => x.id === id);
+  const z = modal(`<h3>${k(t.ad)} için acil kod</h3>
+    <div class="soluk">Tahta kilitli ve internetsizse, kilit ekranındaki 6 haneli sayıyı girin. Çıkan kod tahtayı açar. Her üretim günlüğe yazılır.</div>
+    <div class="satir" style="margin-top:12px"><input id="acilNonce" inputmode="numeric" maxlength="6" placeholder="Tahtadaki sayı"><button class="dugme turuncu" id="acilDugme">Kodu üret</button></div>
+    <div id="acilSonuc"></div>`);
+  z.querySelector('#acilDugme').onclick = async () => {
+    try { const r = await api('/api/yonetim/acil-kod', { tahta_id: id, nonce: z.querySelector('#acilNonce').value }); z.querySelector('#acilSonuc').innerHTML = `<div class="kodyazi">${r.kod}</div>`; }
+    catch (e) { bildir(e.message, true); }
+  };
+}
+
+async function iceAktar() {
+  const f = $('#dosya').files[0];
+  if (!f) return bildir('Önce yedek dosyasını seçin.', true);
+  let veri;
+  try { veri = JSON.parse(await f.text()); } catch { return bildir('Dosya okunamadı; dijital pano yedeği olduğundan emin olun.', true); }
+  try {
+    const r = await api('/api/yonetim/ice-aktar', { bellTimes: veri.bellTimes, schedule: veri.schedule, teacherInfo: veri.teacherInfo, tahtaOlustur: $('#tahtaOlustur').checked });
+    bildir(`${r.zil} ders saati, ${r.ders} ders alındı. ${r.yeniOgretmen} yeni öğretmen, ${r.yeniTahta} yeni tahta eklendi.`);
+    yukle();
+  } catch (e) { bildir(e.message, true); }
+}
+
+document.addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    if (e.target.id === 'girisForm') { await api('/api/yonetim/giris', { sifre: $('#sifre').value }); S.girisli = true; return yukle(); }
+    if (e.target.id === 'tahtaForm') { await api('/api/yonetim/tahta', { ad: $('#tahtaAd').value, sinif: $('#tahtaSinif').value || $('#tahtaAd').value }); $('#tahtaAd').value = ''; $('#tahtaSinif').value = ''; bildir('Tahta eklendi.'); }
+    if (e.target.id === 'ogrForm') { await api('/api/yonetim/ogretmen', { ad: $('#ogrAd').value, brans: $('#ogrBrans').value }); $('#ogrAd').value = ''; $('#ogrBrans').value = ''; bildir('Öğretmen eklendi.'); }
+    if (e.target.id === 'ayarForm') { await api('/api/yonetim/ayar', { okul_adi: $('#okulAdi').value }); $('#okulAdi').blur(); bildir('Kaydedildi.'); }
+    yukle();
+  } catch (err) { bildir(err.message, true); }
+});
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const d = b.dataset, id = Number(d.id || d.davet || d.kurulum || d.acil || d.tahtasil || d.ogrsil || d.sifirla);
+  try {
+    if (d.sekme) { S.sekme = d.sekme; return ciz(); }
+    if (d.kopyala) { await navigator.clipboard.writeText($('#' + d.kopyala).textContent); return bildir('Kopyalandı.'); }
+    if (d.tkomut) { b.disabled = true; const r = await api(`/api/yonetim/tahta/${id}/komut`, { komut: d.tkomut }); bildir(r.ok ? 'Tamam.' : r.mesaj, !r.ok); return yukle(); }
+    if (d.davet) return davetOlustur(id);
+    if (d.kurulum) return kurulum(id);
+    if (d.acil) return acilKod(id);
+    if (d.tahtasil) { if (!confirm('Tahta silinsin mi? Üzerindeki ajan çalışmayı bırakır.')) return; await api(`/api/yonetim/tahta/${id}`, undefined, 'DELETE'); return yukle(); }
+    if (d.ogrsil) { if (!confirm('Öğretmen silinsin mi?')) return; await api(`/api/yonetim/ogretmen/${id}`, undefined, 'DELETE'); return yukle(); }
+    if (d.sifirla) { if (!confirm('Öğretmenin tüm telefon bağlantıları ve Face ID kayıtları silinsin mi? Yeni davet kodu gerekecek.')) return; await api(`/api/yonetim/ogretmen/${id}/sifirla`, {}); bildir('Sıfırlandı.'); return yukle(); }
+    if (d.eylem === 'topluDavet') return topluDavet();
+    if (d.eylem === 'iceAktar') return iceAktar();
+    if (d.eylem === 'cikis') { await api('/api/yonetim/cikis', {}); S.girisli = false; S.veri = null; return ciz(); }
+  } catch (err) { bildir(err.message, true); b.disabled = false; }
+});
+
+setInterval(() => { if (S.girisli && S.veri && !document.hidden && !document.querySelector('.modal-zemin') && ['tahtalar','gunluk'].includes(S.sekme)) yukle(); }, 8000);
+S.girisli = false; ciz(); yukle();
+</script>
+</body>
+</html>

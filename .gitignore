@@ -1,0 +1,4 @@
+node_modules/
+sunucu/data/
+__pycache__/
+*.pyc
