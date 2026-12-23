@@ -111,3 +111,28 @@ label.k { display: block; font-size: 13px; font-weight: 600; color: var(--soluk)
 .donen { width: 18px; height: 18px; border: 2.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: don .7s linear infinite; }
 @keyframes don { to { transform: rotate(360deg); } }
 .bos { text-align: center; color: var(--soluk); padding: 18px 8px; }
+
+/* Sınıf sayfası */
+.geri { background: none; color: var(--lacivert2); font-weight: 650; padding: 8px 0; display: inline-flex; align-items: center; gap: 4px; }
+.kart h3 { margin: 0 0 4px; font-size: 16px; }
+.cipler { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.cipler button { background: #eef1f7; color: var(--lacivert); border-radius: 99px; padding: 9px 14px; font-weight: 650; font-size: 14px; }
+.cipler button.secili { background: var(--lacivert2); color: #fff; }
+.secilen-ad { font-size: 22px; font-weight: 750; margin: 10px 0 0; }
+.resimler { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+.resimler img { width: 100%; aspect-ratio: 16/10; object-fit: cover; border-radius: 8px; background: #eef1f7; display: block; }
+.ogrenciler { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; }
+.ogrenciler button { display: flex; align-items: center; gap: 8px; text-align: left; background: #f3f5fa; color: var(--yazi); border-radius: 12px; padding: 10px; font-size: 14px; min-height: 48px; }
+.ogrenciler button .no { color: var(--soluk); font-variant-numeric: tabular-nums; min-width: 26px; }
+.ogrenciler button.yok { background: #fbeaea; color: var(--kirmizi); text-decoration: line-through; }
+.ogrenciler button.yok .no { color: var(--kirmizi); }
+.giris-alani.kucuk { font-size: 15px; padding: 10px 12px; }
+textarea.giris-alani { font-size: 15px; min-height: 70px; resize: vertical; font-family: inherit; }
+.rozet { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 99px; background: #fff0e6; color: var(--turuncu); margin-left: 6px; vertical-align: middle; }
+.rozet.gri { background: #eef1f7; color: var(--soluk); }
+.tahta-ad { background: none; color: inherit; text-align: left; padding: 0; font-weight: 650; }
+.dok-kamera { position: fixed; inset: 0; background: #000; z-index: 30; display: flex; flex-direction: column; }
+.dok-kamera video { flex: 1; width: 100%; min-height: 0; object-fit: contain; }
+.dok-kamera .alt-bar { display: flex; gap: 8px; padding: 12px 16px calc(env(safe-area-inset-bottom) + 12px); background: #0d152e; }
+.dok-kamera .alt-bar > * { flex: 1; }
+.dok-kamera .bilgi { position: absolute; top: calc(env(safe-area-inset-top) + 12px); left: 12px; background: rgba(13,21,46,.75); color: #fff; padding: 6px 12px; border-radius: 99px; font-size: 13px; }

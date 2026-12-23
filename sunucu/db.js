@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS ogretmenler(
   olusturma INTEGER NOT NULL,
   tur TEXT NOT NULL DEFAULT 'ogretmen',   -- ogretmen | ortak (başka okulun tek hesabı)
   saat_bas TEXT,                          -- ortak hesap yalnızca bu saatler arasında açabilir
-  saat_bit TEXT
+  saat_bit TEXT,
+  bilisim INTEGER NOT NULL DEFAULT 0      -- arıza bildirimlerini görür ve kapatır
 );
 CREATE TABLE IF NOT EXISTS oturumlar(
   id INTEGER PRIMARY KEY,
@@ -85,10 +86,51 @@ CREATE TABLE IF NOT EXISTS gunluk(
   ayrinti TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_gunluk_zaman ON gunluk(zaman);
+CREATE TABLE IF NOT EXISTS ogrenciler(
+  id INTEGER PRIMARY KEY,
+  sinif TEXT NOT NULL,
+  no INTEGER,
+  ad TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_ogrenci_sinif ON ogrenciler(sinif);
+CREATE TABLE IF NOT EXISTS yoklama(
+  id INTEGER PRIMARY KEY,
+  tarih TEXT NOT NULL,            -- YYYY-MM-DD (Türkiye)
+  sinif TEXT NOT NULL,
+  ders_no INTEGER NOT NULL,
+  ogretmen_id INTEGER,
+  kisi TEXT NOT NULL DEFAULT '',  -- ortak hesapta yoklamayı alanın adı
+  yoklar TEXT NOT NULL DEFAULT '[]', -- gelmeyen öğrenci kimlikleri (JSON)
+  zaman INTEGER NOT NULL,
+  UNIQUE(tarih, sinif, ders_no)
+);
+CREATE TABLE IF NOT EXISTS degisiklik(
+  id INTEGER PRIMARY KEY,
+  tarih TEXT NOT NULL,
+  sinif TEXT NOT NULL,
+  ders_no INTEGER NOT NULL,
+  ogretmen_ad TEXT NOT NULL,      -- derse girecek öğretmen
+  eski_ad TEXT NOT NULL DEFAULT '',
+  aciklama TEXT NOT NULL DEFAULT '',
+  olusturma INTEGER NOT NULL,
+  UNIQUE(tarih, sinif, ders_no)
+);
+CREATE TABLE IF NOT EXISTS ariza(
+  id INTEGER PRIMARY KEY,
+  tahta_id INTEGER,
+  ogretmen_id INTEGER,
+  kisi TEXT NOT NULL DEFAULT '',
+  tur TEXT NOT NULL,
+  aciklama TEXT NOT NULL DEFAULT '',
+  durum TEXT NOT NULL DEFAULT 'acik',   -- acik | cozuldu
+  zaman INTEGER NOT NULL,
+  cozum_zaman INTEGER,
+  cozen TEXT NOT NULL DEFAULT ''
+);
 `);
 
 // Eski yerel veritabanları için eksik kolonları ekle
-for (const [tablo, kolon, tanim] of [['ogretmenler', 'tur', "TEXT NOT NULL DEFAULT 'ogretmen'"], ['ogretmenler', 'saat_bas', 'TEXT'], ['ogretmenler', 'saat_bit', 'TEXT'], ['anahtarlar', 'oturum_id', 'INTEGER']]) {
+for (const [tablo, kolon, tanim] of [['ogretmenler', 'tur', "TEXT NOT NULL DEFAULT 'ogretmen'"], ['ogretmenler', 'saat_bas', 'TEXT'], ['ogretmenler', 'saat_bit', 'TEXT'], ['anahtarlar', 'oturum_id', 'INTEGER'], ['ogretmenler', 'bilisim', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare(`PRAGMA table_info(${tablo})`).all().some(c => c.name === kolon)) db.exec(`ALTER TABLE ${tablo} ADD COLUMN ${kolon} ${tanim}`);
 }
 

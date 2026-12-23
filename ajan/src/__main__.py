@@ -23,13 +23,15 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
-SURUM = '0.2.0'
+SURUM = '0.3.0'
 DIZIN = os.environ.get('TAHTA_DIZIN') or os.path.join(os.path.expanduser('~'), '.config', 'tahta-anahtari')
 AYAR_DOSYASI = os.path.join(DIZIN, 'ayar.json')
 VERI_DOSYASI = os.path.join(DIZIN, 'veri.json')
 OLAY_DOSYASI = os.path.join(DIZIN, 'olaylar.json')
 GUNCELLEME_DOSYASI = os.path.join(DIZIN, 'guncelleme.json')
+OTOKAPANIS_DOSYASI = os.path.join(DIZIN, 'otokapanis.json')
 TARAYICI_DIZIN = os.path.join(DIZIN, 'tarayici')  # gösterim için ayrı profil: kendi açtığımız pencereyi kapatabilelim
 
 GUNLER = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar']
@@ -102,6 +104,106 @@ def istek(sunucu, yol, veri=None, token=None, zaman_asimi=20):
         except ValueError:
             mesaj = str(e)
         raise SunucuHatasi(e.code, mesaj) from None
+
+
+def ham_gonder(sunucu, yol, veri, token, tur='image/png', zaman_asimi=60):
+    r = urllib.request.Request(sunucu.rstrip('/') + yol, data=veri, method='POST', headers={
+        'Content-Type': tur, 'User-Agent': f'TahtaAnahtari/{SURUM}', 'Authorization': 'Bearer ' + token})
+    try:
+        with urllib.request.urlopen(r, timeout=zaman_asimi) as yanit:
+            return json.loads(yanit.read().decode('utf-8') or '{}')
+    except urllib.error.HTTPError as e:
+        raise SunucuHatasi(e.code, e.read().decode('utf-8', 'replace')[:200]) from None
+
+
+# ---------------------------------------------------------------- ekran görüntüsü
+def png_yaz(g, y, satirlar):
+    """RGB satırlarından PNG dosyası üretir (yalnızca standart kitaplık)."""
+    def parca(tur, veri):
+        return len(veri).to_bytes(4, 'big') + tur + veri + (zlib.crc32(tur + veri) & 0xffffffff).to_bytes(4, 'big')
+    ham = b''.join(b'\x00' + bytes(r) for r in satirlar)
+    ihdr = g.to_bytes(4, 'big') + y.to_bytes(4, 'big') + bytes([8, 2, 0, 0, 0])
+    return b'\x89PNG\r\n\x1a\n' + parca(b'IHDR', ihdr) + parca(b'IDAT', zlib.compress(ham, 6)) + parca(b'IEND', b'')
+
+
+def xlib_yakala():
+    """X11 kök penceresinin görüntüsünü ctypes ile alır (ek program gerektirmez)."""
+    import ctypes
+    import ctypes.util
+    x = ctypes.cdll.LoadLibrary(ctypes.util.find_library('X11') or 'libX11.so.6')
+
+    class XImage(ctypes.Structure):
+        _fields_ = [('width', ctypes.c_int), ('height', ctypes.c_int), ('xoffset', ctypes.c_int), ('format', ctypes.c_int),
+                    ('data', ctypes.c_void_p), ('byte_order', ctypes.c_int), ('bitmap_unit', ctypes.c_int),
+                    ('bitmap_bit_order', ctypes.c_int), ('bitmap_pad', ctypes.c_int), ('depth', ctypes.c_int),
+                    ('bytes_per_line', ctypes.c_int), ('bits_per_pixel', ctypes.c_int),
+                    ('red_mask', ctypes.c_ulong), ('green_mask', ctypes.c_ulong), ('blue_mask', ctypes.c_ulong)]
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+    x.XDisplayWidth.argtypes = x.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x.XDefaultRootWindow.restype = ctypes.c_ulong
+    x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x.XGetImage.restype = ctypes.POINTER(XImage)
+    x.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+    x.XFree.argtypes = [ctypes.c_void_p]
+    x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    d = x.XOpenDisplay(None)
+    if not d:
+        raise OSError('X ekranına bağlanılamadı')
+    try:
+        ekran = x.XDefaultScreen(d)
+        g, y = x.XDisplayWidth(d, ekran), x.XDisplayHeight(d, ekran)
+        im = x.XGetImage(d, x.XDefaultRootWindow(d), 0, 0, g, y, ctypes.c_ulong(-1).value, 2)  # ZPixmap
+        if not im:
+            raise OSError('XGetImage başarısız')
+        try:
+            i = im.contents
+            if i.bits_per_pixel != 32:
+                raise OSError(f'desteklenmeyen renk derinliği: {i.bits_per_pixel}')
+            ham = ctypes.string_at(i.data, i.bytes_per_line * y)
+            bgr = i.red_mask == 0xff0000
+            satirlar = []
+            for s in range(y):
+                r = ham[s * i.bytes_per_line: s * i.bytes_per_line + g * 4]
+                out = bytearray(g * 3)
+                out[0::3], out[1::3], out[2::3] = (r[2::4], r[1::4], r[0::4]) if bgr else (r[0::4], r[1::4], r[2::4])
+                satirlar.append(out)
+        finally:
+            x.XFree(im.contents.data)
+            x.XFree(im)
+        return png_yaz(g, y, satirlar)
+    finally:
+        x.XCloseDisplay(d)
+
+
+def ekran_yakala():
+    """Ekranın PNG görüntüsünü döndürür. Önce X11 (ctypes), olmazsa kurulu ekran görüntüsü programları."""
+    hatalar = []
+    deneme = os.environ.get('TAHTA_TEST_EKRAN')  # yalnızca geliştirme/deneme için hazır görüntü
+    if deneme:
+        with open(deneme, 'rb') as f:
+            return f.read()
+    if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
+        try:
+            return xlib_yakala()
+        except Exception as e:  # noqa: BLE001
+            hatalar.append(f'xlib: {e}')
+    dosya = os.path.join(DIZIN, 'ekran.png')
+    for komut in (['gnome-screenshot', '-f', dosya], ['xfce4-screenshooter', '-f', '-s', dosya], ['spectacle', '-b', '-n', '-f', '-o', dosya],
+                  ['scrot', '-o', dosya], ['maim', dosya], ['import', '-window', 'root', dosya], ['grim', dosya]):
+        if not shutil.which(komut[0]):
+            continue
+        try:
+            if os.path.exists(dosya):
+                os.remove(dosya)
+            subprocess.run(komut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if os.path.exists(dosya) and os.path.getsize(dosya) > 100:
+                with open(dosya, 'rb') as f:
+                    return f.read()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            hatalar.append(f'{komut[0]}: {e}')
+    raise OSError('; '.join(hatalar) or 'ekran görüntüsü programı bulunamadı')
 
 
 # ---------------------------------------------------------------- kurulum
@@ -250,8 +352,9 @@ user_pref("browser.tabs.warnOnClose", false);
 '''
 
 
-def tarayici_ac(url, tam_ekran=True):
-    """Bağlantıyı ayrı profilli yeni bir tarayıcı sürecinde açar; süreci döndürür."""
+def tarayici_ac(url, tam_ekran=True, mikrofon=False):
+    """Bağlantıyı ayrı profilli yeni bir tarayıcı sürecinde açar; süreci döndürür.
+    mikrofon: yalnızca kendi sınıf araçları sayfamızda (ses ölçer) izin sormadan mikrofon verilir."""
     os.makedirs(TARAYICI_DIZIN, exist_ok=True)
     ortak = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     for ad in ('chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome'):
@@ -261,6 +364,8 @@ def tarayici_ac(url, tam_ekran=True):
                      '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
                      '--disable-session-crashed-bubble', '--password-store=basic']
             komut += ['--start-fullscreen'] if tam_ekran else ['--start-maximized']
+            if mikrofon:
+                komut.append('--use-fake-ui-for-media-stream')
             return subprocess.Popen(komut + ['--new-window', url], **ortak)
     for ad in ('firefox-esr', 'firefox'):
         exe = shutil.which(ad)
@@ -268,7 +373,7 @@ def tarayici_ac(url, tam_ekran=True):
             profil = os.path.join(TARAYICI_DIZIN, 'firefox')
             os.makedirs(profil, exist_ok=True)
             with open(os.path.join(profil, 'user.js'), 'w', encoding='utf-8') as f:
-                f.write(FIREFOX_AYAR)
+                f.write(FIREFOX_AYAR + f'user_pref("media.navigator.permission.disabled", {"true" if mikrofon else "false"});\n')
             komut = [exe, '--profile', profil, '--no-remote'] + (['--kiosk'] if tam_ekran else [])
             return subprocess.Popen(komut + [url], **ortak)
     return subprocess.Popen(['xdg-open', url], **ortak)  # bilinen tarayıcı yoksa varsayılanla
@@ -326,6 +431,14 @@ class Ajan:
         self.islenen = collections.deque(maxlen=10)  # son işlenen komut kimlikleri (sunucu yanıt bekler)
         self.guncelleme_hazir = False
         self.gosterim = None   # panelden gönderilen bağlantıyı gösteren tarayıcı süreci
+        self.acan_id = None
+        self.duyuru_pencere = None
+        self.son_etkilesim = time.time()
+        self.karartildi = False
+        self.baslangic = time.time()
+        self.usb_cikarilan = set()
+        self.yakalama_bitti = False
+        self.mini_mesaj_bitis = 0
         self.girilen = ''
         self.hatali = []
         self.tus_kilidi = 0
@@ -350,6 +463,8 @@ class Ajan:
             self.kok.bind(tus, lambda e, t=tus: self.tus(t))
         self.kok.bind('<BackSpace>', lambda e: self.tus('sil'))
         self.kok.bind('<Return>', lambda e: self.tus('ac'))
+        for olay in ('<Motion>', '<ButtonPress>', '<KeyPress>'):
+            self.kok.bind_all(olay, self._etkilesim, add='+')
 
     # ---- boyut ve yazı tipi
     def p(self, n):
@@ -434,6 +549,9 @@ class Ajan:
         self.mini_yazi.pack(side='left', padx=(0, self.p(12)))
         tk.Button(ic, text='Kilitle', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['turuncu'], activebackground=RENK['turuncu'],
                   relief='flat', bd=0, padx=self.p(16), pady=self.p(6), command=lambda: self.kilitle('tahtadaki düğme')).pack(side='right')
+        tk.Button(ic, text='Ekranı kaydet', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'], activebackground=RENK['cizgi'],
+                  relief='flat', bd=0, padx=self.p(16), pady=self.p(6),
+                  command=lambda: self.ekran_kaydet(self.acan_id, None)).pack(side='right', padx=(0, self.p(10)))
         self.gosterim_dugme = tk.Button(ic, text='Gösterimi kapat', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'],
                                         activebackground=RENK['cizgi'], relief='flat', bd=0, padx=self.p(16), pady=self.p(6),
                                         command=self.gosterimi_kapat)
@@ -467,9 +585,12 @@ class Ajan:
         zil = {z['ders_no']: z for z in self.veri.get('zil', [])}
         gun = dt.date.today().isoweekday()
         dersler = []
+        bugun = dt.date.today().isoformat()
+        degisen = {d['ders_no']: d['ogretmen_ad'] for d in self.veri.get('degisiklik', []) if d.get('tarih') == bugun}
         for d in self.veri.get('program', []):
             if d['gun'] == gun and d['ders_no'] in zil:
-                dersler.append({**d, 'bas': zil[d['ders_no']]['bas'], 'bit': zil[d['ders_no']]['bit']})
+                ek = {'ogretmen_ad': degisen[d['ders_no']]} if d['ders_no'] in degisen else {}
+                dersler.append({**d, **ek, 'bas': zil[d['ders_no']]['bas'], 'bit': zil[d['ders_no']]['bit']})
         return sorted(dersler, key=lambda d: d['ders_no'])
 
     def _veriyi_ciz(self):
@@ -568,6 +689,7 @@ class Ajan:
         self.durum = 'acik'
         self.kilit_zamani = self._kilit_suresi()
         self.acan = ogretmen
+        self.acan_id = ogretmen_id
         if yerel:
             self.ag.olay_ekle('açıldı', yontem, ogretmen_id)
         if ilk:
@@ -670,7 +792,12 @@ class Ajan:
         elif ne == 'uzat' and self.durum == 'acik':
             self.kilit_zamani = max(self.kilit_zamani or 0, simdi_ms()) + int(k.get('dk') or 15) * 60_000
         elif ne == 'goster' and k.get('url'):
-            self.goster(k['url'], int(k.get('dk') or 10), k.get('tam_ekran', True))
+            dk = k.get('dk')
+            self.goster(k['url'], 10 if dk is None else int(dk), k.get('tam_ekran', True))
+        elif ne == 'duyuru':
+            self.duyuru_goster(str(k.get('metin', '')), int(k.get('sn') or 60), bool(k.get('ses', True)))
+        elif ne == 'ekran_goruntusu':
+            self.ekran_kaydet(k.get('ogretmen_id'), k.get('id'))
         elif ne == 'gosterim_kapat':
             self.gosterimi_kapat()
         elif ne in ('kapat', 'yeniden'):
@@ -684,14 +811,20 @@ class Ajan:
     def goster(self, url, dk, tam_ekran=True):
         """Bağlantıyı açar; tahta kilitliyse gösterim boyunca (dk) açık tutar."""
         bitis = simdi_ms() + dk * 60_000
-        if self.durum != 'acik':
+        if dk <= 0 and self.durum != 'acik':
+            self.ag.olay_ekle('gösterim açılmadı', 'tahta kilitli')
+            return
+        if dk <= 0:
+            pass
+        elif self.durum != 'acik':
             self.ac('', 'Yönetici · gösterim', yerel=False)
             self.kilit_zamani = bitis
         else:
             self.kilit_zamani = max(self.kilit_zamani or 0, bitis)
         self.gosterimi_kapat()
         try:
-            self.gosterim = tarayici_ac(url, tam_ekran)
+            sunucu = self.ayar['sunucu'].rstrip('/')
+            self.gosterim = tarayici_ac(url, tam_ekran, mikrofon=url.startswith(sunucu + '/sahne'))
             self.gosterim_dugme.pack(side='right', padx=(0, self.p(10)))
             self._mini_konumla()
         except OSError as e:
@@ -703,6 +836,122 @@ class Ajan:
         if self.gosterim_dugme.winfo_ismapped():
             self.gosterim_dugme.pack_forget()
             self._mini_konumla()
+
+    # ---- duyuru
+    def duyuru_goster(self, metin, sn, ses=True):
+        tk = self.tk
+        self.duyuru_kapat()
+        w = self.duyuru_pencere = tk.Toplevel(self.kok)
+        w.overrideredirect(True)
+        w.attributes('-topmost', True)
+        w.configure(bg=RENK['zemin'])
+        if self.pencere_modu:
+            w.geometry(f'{self.G}x{self.Y}+{self.kok.winfo_rootx()}+{self.kok.winfo_rooty()}')
+        else:
+            w.geometry(f'{self.G}x{self.Y}+0+0')
+        ic = tk.Frame(w, bg=RENK['zemin'])
+        ic.place(relx=.5, rely=.5, anchor='center')
+        tk.Label(ic, text='DUYURU', font=self.f(34, True), fg=RENK['zemin'], bg=RENK['turuncu'], padx=self.p(28), pady=self.p(8)).pack(pady=(0, self.p(30)))
+        tk.Label(ic, text=metin, font=self.f(56, True), fg=RENK['yazi'], bg=RENK['zemin'], wraplength=int(self.G * .8), justify='center').pack()
+        self.duyuru_sure = tk.Label(ic, text='', font=self.f(18), fg=RENK['soluk'], bg=RENK['zemin'])
+        self.duyuru_sure.pack(pady=(self.p(30), self.p(10)))
+        tk.Button(ic, text='Kapat', font=self.f(22, True), fg=RENK['yazi'], bg=RENK['kart2'], activebackground=RENK['cizgi'], relief='flat', bd=0,
+                  padx=self.p(30), pady=self.p(10), command=self.duyuru_kapat).pack()
+        self.duyuru_bitis = time.time() + sn
+        w.lift()
+        if ses:
+            threading.Thread(target=self._zil_cal, daemon=True).start()
+
+    def duyuru_kapat(self):
+        if self.duyuru_pencere:
+            try:
+                self.duyuru_pencere.destroy()
+            except self.tk.TclError:
+                pass
+            self.duyuru_pencere = None
+
+    def _zil_cal(self):
+        for komut in (['paplay', '/usr/share/sounds/freedesktop/stereo/complete.oga'], ['canberra-gtk-play', '-i', 'bell'],
+                      ['aplay', '-q', '/usr/share/sounds/alsa/Front_Center.wav']):
+            if shutil.which(komut[0]) and (len(komut) < 3 or not komut[-1].startswith('/') or os.path.exists(komut[-1])):
+                try:
+                    for _ in range(2):
+                        subprocess.run(komut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                    return
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+    # ---- ekran görüntüsü
+    def ekran_kaydet(self, ogretmen_id, komut_id):
+        """Mini pencereyi gizleyip ekranı yakalar ve sunucuya yükler (öğretmen telefonda PDF olarak alır)."""
+        gizlendi = self.mini.winfo_ismapped()
+        if gizlendi:
+            self.mini.withdraw()
+
+        def is_parcacigi():
+            try:
+                time.sleep(0.4)
+                veri = ekran_yakala()
+                yol = f'/api/tahta/goruntu?k={komut_id or ""}&ogretmen_id={ogretmen_id or ""}'
+                ham_gonder(self.ayar['sunucu'], yol, veri, self.ayar['token'],
+                           'image/png' if veri[:4] == b'\x89PNG' else 'image/jpeg')
+                self.mini_mesaj = ('Ekran kaydedildi. Telefonda: Tahtalar > tahta > Ekran', RENK['yesil'])
+            except Exception as e:  # noqa: BLE001
+                self.ag.olay_ekle('ekran kaydedilemedi', '', ogretmen_id, str(e)[:180])
+                self.mini_mesaj = ('Ekran kaydedilemedi', RENK['kirmizi'])
+            self.yakalama_bitti = True
+
+        threading.Thread(target=is_parcacigi, daemon=True).start()
+
+    # ---- enerji ve güvenlik
+    def _etkilesim(self, _e=None):
+        self.son_etkilesim = time.time()
+        self.karartildi = False
+
+    def _ayar(self):
+        return self.veri.get('ayar') or {}
+
+    def _enerji_ve_usb(self):
+        a = self._ayar()
+        simdi = time.time()
+        if self.durum == 'kilitli':
+            dk = int(a.get('karartma_dk') or 0)
+            if dk and not self.karartildi and simdi - self.son_etkilesim > dk * 60 and shutil.which('xset'):
+                self.karartildi = True
+                subprocess.Popen(['sh', '-c', 'xset +dpms; xset dpms force off'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if a.get('usb_engel') and self._tur % 6 == 0:
+                self._usb_cikar()
+        kapanis = a.get('kapanis') or ''
+        if kapanis and self.durum == 'kilitli':
+            hedef = dt.datetime.combine(dt.date.today(), dt.time(*map(int, kapanis.split(':'))))
+            n = dt.datetime.now()
+            son = json_oku(OTOKAPANIS_DOSYASI, {}).get('tarih')
+            # yalnızca kapanış saatinden önce açılmış tahtalar kapanır (akşam açılan tahta hemen kapanmasın)
+            if hedef <= n < hedef + dt.timedelta(hours=2) and self.baslangic < hedef.timestamp() and son != n.date().isoformat():
+                json_yaz(OTOKAPANIS_DOSYASI, {'tarih': n.date().isoformat()})
+                self.ag.olay_ekle('otomatik kapanış', f'her gün {kapanis}')
+                threading.Thread(target=self._guc, args=('kapat',), daemon=True).start()
+
+    def _usb_cikar(self):
+        kullanici = os.environ.get('USER', '')
+        try:
+            with open('/proc/mounts', encoding='utf-8') as f:
+                baglar = [satir.split()[:2] for satir in f]
+        except OSError:
+            return
+        for aygit, nokta in baglar:
+            nokta = nokta.replace('\\040', ' ')
+            if not aygit.startswith('/dev/') or not (nokta.startswith('/media/') or nokta.startswith(f'/run/media/{kullanici}')):
+                continue
+            for komut in (['udisksctl', 'unmount', '-b', aygit], ['gio', 'mount', '-u', nokta], ['umount', nokta]):
+                try:
+                    if shutil.which(komut[0]) and subprocess.run(komut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0:
+                        if aygit not in self.usb_cikarilan:
+                            self.usb_cikarilan.add(aygit)
+                            self.ag.olay_ekle('USB bellek çıkarıldı', 'tahta kilitliyken', None, nokta)
+                        break
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
 
     def _guc(self, ne):
         time.sleep(4)
@@ -725,6 +974,27 @@ class Ajan:
                 self._komut_isle(self.gelen.get_nowait())
         except queue.Empty:
             pass
+        if self.duyuru_pencere:
+            kalan = int(self.duyuru_bitis - time.time())
+            if kalan <= 0:
+                self.duyuru_kapat()
+            else:
+                self.duyuru_sure.config(text=f'{kalan} sn sonra kapanır')
+                self.duyuru_pencere.lift()
+        self._tur = getattr(self, '_tur', 0) + 1
+        if self.yakalama_bitti:
+            self.yakalama_bitti = False
+            if self.durum == 'acik':
+                self.mini.deiconify()
+                self._mini_konumla()
+            yazi, renk = getattr(self, 'mini_mesaj', ('', RENK['yazi']))
+            self.mini_yazi.config(text=yazi, fg=renk)
+            self.mini_mesaj_bitis = time.time() + 4
+        try:
+            self._enerji_ve_usb()
+        except Exception:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
         if self.durum == 'acik' and self.kilit_zamani and simdi_ms() >= self.kilit_zamani:
             self.kilitle('süre doldu')
         if self.durum == 'kilitli':
@@ -737,9 +1007,10 @@ class Ajan:
             self._baglanti_ciz()
             if time.time() > self.tus_kilidi and self.kod_mesaj.cget('text').startswith('Çok fazla'):
                 self.kod_mesaj.config(text='')
-            self._tur = getattr(self, '_tur', 0) + 1
             if self._tur % 4 == 0:
                 self._ust_tut()
+                if self.duyuru_pencere:
+                    self.duyuru_pencere.lift()
             if self.guncelleme_hazir:
                 self.kok.destroy()  # calistir.sh yeni paketi yerine koyup yeniden başlatır
                 return False
@@ -747,7 +1018,9 @@ class Ajan:
             kalan = (self.kilit_zamani - simdi_ms()) / 60000 if self.kilit_zamani else 0
             ad = (self.veri.get('tahta') or self.ayar['tahta']).get('ad', '')
             saat = dt.datetime.fromtimestamp(self.kilit_zamani / 1000).strftime('%H:%M') if self.kilit_zamani else ''
-            if kalan <= 2:
+            if time.time() < self.mini_mesaj_bitis:
+                pass
+            elif kalan <= 2:
                 self.mini_yazi.config(text=f'{ad} · {max(1, round(kalan))} dk sonra kilitlenecek', fg=RENK['turuncu'])
             else:
                 self.mini_yazi.config(text=f'{ad} açık · {saat}\'te kilitlenir', fg=RENK['yazi'])
