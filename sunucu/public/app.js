@@ -325,7 +325,7 @@ function anaSayfa() {
       <div class="alt">${odak.ders_no}. ders · ${odak.bas} – ${odak.bit}</div>
       <div style="margin-top:12px">${durumRozeti(t)}</div>
       <div class="dugmeler">${tahtaDugmeleri(t, true)}</div>
-      ${t ? `<div class="dugmeler" style="margin-top:8px"><button class="dugme ikincil kucuk" data-sinif="${t.id}">Sınıf araçları, yoklama, kamera</button></div>` : ''}</div>`;
+      ${t ? `<div class="dugmeler" style="margin-top:8px"><button class="dugme ikincil kucuk" data-sinif="${t.id}">Sunum, kumanda, sınıf araçları, yoklama</button></div>` : ''}</div>`;
   } else {
     html += `<div class="kart vurgu"><div class="etiket">BUGÜN</div><div class="buyuk">${dersler.length ? 'Bugünkü dersleriniz bitti' : 'Bugün dersiniz yok'}</div>
       <div class="alt">Başka bir tahtayı açmak için "Tahtalar" sekmesini kullanın.</div></div>`;
@@ -420,15 +420,21 @@ function sinifSayfasi() {
   const mesgul = k => S.mesgul.has('ekran:' + k);
 
   const araclar = `<div class="kart"><h3>Sınıf araçları</h3>
-    <div class="alt">Geri sayım, rastgele öğrenci ve ses düzeyi tahtada tam ekran açılır.</div>
+    <div class="alt">Geri sayım ve rastgele öğrenci tahtada tam ekran açılır.</div>
     ${!acik ? '<div class="alt" style="margin-top:8px;color:var(--sari)">Önce tahtayı açın.</div>'
       : !sahne.acik ? `<div class="dugmeler"><button class="dugme turuncu kucuk" data-ekran="ac" ${mesgul('ac') ? 'disabled' : ''}>${mesgul('ac') ? '<span class="donen"></span>' : 'Araçları tahtada aç'}</button></div>`
       : `<label class="k">Geri sayım</label><div class="cipler">${[1, 3, 5, 10, 15, 20].map(dk => `<button data-ekran="sayac" data-dk="${dk}">${dk} dk</button>`).join('')}<button data-ekran="sayac_dur">Durdur</button></div>
         <label class="k">Rastgele öğrenci</label>
         ${sahne.secim ? `<div class="secilen-ad">${kacis(sahne.secim.ad)}${sahne.secim.no ? ` <span class="alt">No ${sahne.secim.no}</span>` : ''}</div>` : ''}
-        <div class="cipler"><button data-ekran="sec">Öğrenci seç</button>
-        <button data-ekran="ses" data-acik="${sahne.ses ? '' : '1'}" class="${sahne.ses ? 'secili' : ''}">Ses ölçer ${sahne.ses ? 'açık' : 'kapalı'}</button></div>
+        <div class="cipler"><button data-ekran="sec">Öğrenci seç</button></div>
         <div class="dugmeler"><button class="dugme ikincil kucuk" data-ekran="kapat">Araçları kapat</button></div>`}</div>`;
+
+  const sunum = `<div class="kart"><h3>Sunum ve kumanda</h3>
+    <div class="alt">PDF, PowerPoint, Word ya da video dosyasını telefondan tahtaya gönderin. Slaytları telefondan değiştirin, tahta ekranını canlı izleyin.</div>
+    ${!acik ? '<div class="alt" style="margin-top:8px;color:var(--sari)">Önce tahtayı açın.</div>'
+      : `<div class="dugmeler"><button class="dugme turuncu kucuk" data-eylem="sunumSec" ${S.yukleme ? 'disabled' : ''}>${S.yukleme ? `Gönderiliyor %${S.yukleme.yuzde}` : 'Dosya gönder'}</button>
+        <button class="dugme kucuk" data-eylem="kumanda">Kumanda</button></div>
+        <input type="file" id="sunumDosya" accept="${SUNUM_KABUL}" hidden>`}</div>`;
 
   const kamera = `<div class="kart"><h3>Doküman kamerası</h3>
     <div class="alt">Telefon kamerasını deftere ya da kitaba tutun, görüntü tahtada canlı görünür.</div>
@@ -456,7 +462,7 @@ function sinifSayfasi() {
     <textarea class="giris-alani" id="arizaNot" maxlength="500" placeholder="Kısa açıklama (isteğe bağlı)" style="margin-top:8px">${kacis(S.arizaNot || '')}</textarea>
     <div class="dugmeler"><button class="dugme kucuk" data-eylem="arizaGonder">Bilişim sorumlusuna gönder</button></div></div>`;
 
-  return ust + araclar + kamera + ekran + yoklama + ariza + '</div>';
+  return ust + sunum + araclar + kamera + ekran + yoklama + ariza + '</div>';
 }
 
 async function ekranIslem(islem, ek = {}) {
@@ -569,6 +575,147 @@ async function pdfPaylas() {
   finally { S.mesgul.delete(k); ciz(); }
 }
 
+// ---- sunum gönderme ----
+const SUNUM_KABUL = '.pdf,.ppt,.pptx,.pps,.ppsx,.odp,.doc,.docx,.odt,.xls,.xlsx,.ods,.png,.jpg,.jpeg,.gif,.webp,.mp4,.webm,.mp3';
+function sunumGonder(dosya) {
+  if (!dosya) return;
+  if (dosya.size > 40e6) return bildir('Dosya en çok 40 MB olabilir.', true);
+  const tahtaId = S.sinifId;
+  S.yukleme = { yuzde: 0 }; ciz();
+  const x = new XMLHttpRequest();
+  x.open('POST', `/api/sunum/${tahtaId}?ad=${encodeURIComponent(dosya.name)}`);
+  x.setRequestHeader('Authorization', 'Bearer ' + S.token);
+  x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.upload.onprogress = e => {
+    if (!e.lengthComputable || !S.yukleme) return;
+    S.yukleme.yuzde = Math.round(e.loaded * 100 / e.total);
+    const d = $('[data-eylem="sunumSec"]'); if (d) d.textContent = `Gönderiliyor %${S.yukleme.yuzde}`;
+  };
+  const bitti = (hataMesaji, j = {}) => {
+    S.yukleme = null; ciz();
+    if (hataMesaji) return bildir(hataMesaji, true);
+    if (j.ok === false) return bildir(j.mesaj || 'Tahta yanıt vermedi.', true);
+    bildir('Dosya tahtaya gönderildi, birkaç saniye içinde açılır.');
+    kumandaAc(tahtaId);
+  };
+  x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch { /* boş */ } x.status >= 400 ? bitti(j.hata || 'Dosya gönderilemedi.') : bitti(null, j); };
+  x.onerror = () => bitti('Bağlantı koptu, dosya gönderilemedi.');
+  x.send(dosya);
+}
+
+// ---- kumanda ve canlı önizleme ----
+const kum = { acik: false, tahtaId: null, seq: '', izle: true };
+function kumandaAc(tahtaId = S.sinifId) {
+  if ($('#kumKutu')) return;
+  Object.assign(kum, { acik: true, tahtaId, seq: '', izle: true });
+  const t = tahtaBul(tahtaId);
+  const kutu = document.createElement('div'); kutu.className = 'kumanda'; kutu.id = 'kumKutu';
+  kutu.innerHTML = `<div class="kum-ust"><b>${kacis(t?.ad || '')} · Kumanda</b><button id="kumIzle">Önizlemeyi durdur</button><button id="kumKapat">Kapat</button></div>
+    <div class="onizleme" id="kumAlan"><img id="kumResim" alt=""><div class="bekle" id="kumBekle">Tahta ekranı yükleniyor…</div></div>
+    <div class="kum-not">Görüntüye dokunarak tahtada tıklayabilirsiniz.</div>
+    <div class="kum-ana"><button data-tus="onceki">‹ Önceki</button><button data-tus="sonraki" class="ileri">Sonraki ›</button></div>
+    <div class="kum-izgara"><button data-tus="bas">Başa dön</button><button data-tus="siyah">Siyah ekran</button><button data-tus="kapat">Sunumu kapat</button>
+      <button data-tus="ses_azalt">Ses −</button><button data-tus="sessiz">Sessiz</button><button data-tus="ses_art">Ses +</button></div>`;
+  document.body.append(kutu);
+  kutu.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (b?.id === 'kumKapat') return kumandaKapat();
+    if (b?.id === 'kumIzle') {
+      kum.izle = !kum.izle; b.textContent = kum.izle ? 'Önizlemeyi durdur' : 'Önizlemeyi başlat';
+      $('#kumBekle').textContent = kum.izle ? 'Tahta ekranı yükleniyor…' : 'Önizleme durduruldu (veri harcamaz).';
+      $('#kumBekle').style.display = kum.izle ? '' : 'grid'; $('#kumResim').style.visibility = kum.izle ? '' : 'hidden';
+      if (kum.izle) onizlemeDongu();
+      return;
+    }
+    if (b?.dataset.tus) { navigator.vibrate?.(25); return kumandaGonder({ tus: b.dataset.tus }); }
+    const img = $('#kumResim');
+    if (e.target === img && img.naturalWidth) {
+      const r = img.getBoundingClientRect(), o = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+      const w = img.naturalWidth * o, h = img.naturalHeight * o;
+      const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      navigator.vibrate?.(25); noktaGoster(e.clientX - $('#kumAlan').getBoundingClientRect().left, e.clientY - $('#kumAlan').getBoundingClientRect().top);
+      kumandaGonder({ tikla: { x, y } });
+    }
+  });
+  onizlemeDongu();
+}
+function noktaGoster(x, y) {
+  const n = document.createElement('span'); n.className = 'nokta'; n.style.left = x + 'px'; n.style.top = y + 'px';
+  $('#kumAlan')?.append(n); setTimeout(() => n.remove(), 600);
+}
+function kumandaKapat() { kum.acik = false; $('#kumKutu')?.remove(); }
+async function kumandaGonder(govde) {
+  try {
+    const r = await api('/api/kumanda/' + kum.tahtaId, govde);
+    if (r.ok === false) bildir(r.mesaj || 'Tahta yanıt vermedi.', true);
+    else if (govde.tus === 'kapat') bildir('Sunum kapatıldı.');
+  } catch (e) { bildir(e.message, true); }
+}
+async function onizlemeDongu() {
+  if (onizlemeDongu.calisiyor) return;
+  onizlemeDongu.calisiyor = true;
+  while (kum.acik && kum.izle) {
+    try {
+      const r = await fetch(`/api/onizleme/${kum.tahtaId}?seq=${kum.seq}`, { headers: { Authorization: 'Bearer ' + S.token } });
+      if (!kum.acik || !kum.izle) break;
+      if ((r.headers.get('content-type') || '').startsWith('image/')) {
+        kum.seq = r.headers.get('x-seq') || '';
+        const img = $('#kumResim'), eski = img.src;
+        img.onload = () => { if (eski.startsWith('blob:')) URL.revokeObjectURL(eski); };
+        img.src = URL.createObjectURL(await r.blob());
+        $('#kumBekle').style.display = 'none';
+      } else {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { $('#kumBekle').textContent = j.hata || 'Önizleme alınamadı.'; $('#kumBekle').style.display = 'grid'; await new Promise(z => setTimeout(z, 4000)); }
+      }
+    } catch { await new Promise(z => setTimeout(z, 2000)); }
+  }
+  onizlemeDongu.calisiyor = false;
+}
+
+// ---- ders hatırlatma bildirimi ----
+const bildirimDestek = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function bildirimKarti() {
+  if (ortakMi()) return '';
+  const ios = /iphone|ipad/i.test(navigator.userAgent);
+  const kurulu = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const dk = S.ben.bildirim_dk;
+  let govde;
+  if (!bildirimDestek()) govde = `<div class="alt">${ios && !kurulu ? 'iPhone\'da bildirim için önce uygulamayı ana ekrana ekleyin, sonra ana ekrandaki simgeden açın.' : 'Bu tarayıcı bildirimleri desteklemiyor.'}</div>`;
+  else if (Notification.permission === 'denied') govde = '<div class="alt">Bildirim izni kapalı. Telefon ayarlarından bu uygulamaya bildirim izni verin.</div>';
+  else govde = `<div class="alt">${dk ? `Açık: her dersten ${dk} dk önce bildirim gelir.` : 'Kapalı. Açarsanız her dersten önce sınıf ve ders adıyla bildirim gelir.'}</div>
+    <label class="k" for="bildirimDk">Ne kadar önce?</label>
+    <select class="giris-alani kucuk" id="bildirimDk">${[3, 5, 10, 15].map(x => `<option value="${x}" ${x === (dk || 5) ? 'selected' : ''}>${x} dakika önce</option>`).join('')}</select>
+    <div class="dugmeler">${dk ? '<button class="dugme ikincil kucuk" data-eylem="bildirimDene">Deneme bildirimi</button><button class="dugme tehlike kucuk" data-eylem="bildirimKapat">Kapat</button>'
+      : '<button class="dugme turuncu kucuk" data-eylem="bildirimAc">Bildirimleri aç</button>'}</div>`;
+  return `<div class="kart"><div style="font-weight:700">Ders hatırlatma</div>${govde}</div>`;
+}
+async function bildirimAc() {
+  const dk = Number($('#bildirimDk')?.value) || 5;
+  try {
+    if (await Notification.requestPermission() !== 'granted') { ciz(); return bildir('Bildirim izni verilmedi.', true); }
+    const kayit = await navigator.serviceWorker.ready;
+    let abone = await kayit.pushManager.getSubscription();
+    if (!abone) {
+      const { acik } = await api('/api/push/anahtar');
+      abone = await kayit.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b2buf(acik) });
+    }
+    await api('/api/push/abone', { ...abone.toJSON(), dk });
+    bildir(`Ders hatırlatma açıldı: derslerden ${dk} dk önce.`);
+    await yenile();
+  } catch (e) { bildir(e.message || 'Bildirim açılamadı.', true); }
+}
+async function bildirimKapat() {
+  try {
+    const abone = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+    await api('/api/push/sil', abone ? { endpoint: abone.endpoint } : {});
+    await abone?.unsubscribe();
+    bildir('Ders hatırlatma kapatıldı.');
+    await yenile();
+  } catch (e) { bildir(e.message, true); }
+}
+
 function kodSayfasi() {
   if (S.kameraAcik) {
     return `<div class="icerik duz"><h2 style="margin-top:calc(env(safe-area-inset-top) + 8px)">Tahtadaki karekodu okutun</h2>
@@ -613,6 +760,7 @@ function ayarSayfasi() {
     <div class="kart"><div style="font-weight:700">Face ID / parmak izi</div>
       <div class="alt">${S.ben.anahtar_sayisi ? `Etkin (${S.ben.anahtar_sayisi} cihaz). Tahtayı açarken sorulur.` : 'Etkin değil. Tahta, telefonu eline alan herkes tarafından açılabilir.'}</div>
       <div class="dugmeler"><button class="dugme ${S.ben.anahtar_sayisi ? 'ikincil' : 'turuncu'} kucuk" data-eylem="anahtar">${IKON.parmak} ${S.ben.anahtar_sayisi ? 'Bu cihazı ekle' : 'Etkinleştir'}</button></div></div>
+    ${bildirimKarti()}
     ${kurulu ? '' : `<div class="kart"><div style="font-weight:700">Ana ekrana ekleyin</div>
       <div class="alt">${ios ? 'Safari\'de alttaki Paylaş düğmesine, sonra "Ana Ekrana Ekle"ye dokunun.' : 'Tarayıcı menüsünden "Ana ekrana ekle" ya da "Uygulamayı yükle"yi seçin.'} Uygulama gibi açılır ve internetsiz kod çevrimdışı da çalışır.</div></div>`}
     <div class="kart"><div style="font-weight:700">Bu cihazın bağlantısını kaldır</div>
@@ -650,6 +798,8 @@ document.addEventListener('submit', e => {
 
 document.addEventListener('change', e => {
   if (e.target.id === 'arizaTur') S.arizaTur = e.target.value;
+  if (e.target.id === 'sunumDosya') { sunumGonder(e.target.files[0]); e.target.value = ''; }
+  if (e.target.id === 'bildirimDk' && S.ben.bildirim_dk) bildirimAc();
   if (e.target.id === 'yoklamaDers') {
     S.yoklamaDers = Number(e.target.value);
     S.yoklamaYok = new Set(S.sinif.yoklamalar[S.yoklamaDers]?.yoklar || []);
@@ -676,7 +826,7 @@ document.addEventListener('click', async e => {
   if (el.dataset.sinif) return sinifAc(Number(el.dataset.sinif));
   if (el.dataset.ekran) {
     const ne = el.dataset.ekran;
-    return ekranIslem(ne, ne === 'sayac' ? { dk: Number(el.dataset.dk) } : ne === 'ses' ? { acik: !!el.dataset.acik } : {});
+    return ekranIslem(ne, ne === 'sayac' ? { dk: Number(el.dataset.dk) } : {});
   }
   if (el.dataset.ogrenci) {
     const id = Number(el.dataset.ogrenci);
@@ -692,6 +842,13 @@ document.addEventListener('click', async e => {
   switch (el.dataset.eylem) {
     case 'anahtar': return anahtarEkle();
     case 'dokKamera': return dokKameraBaslat();
+    case 'sunumSec': return $('#sunumDosya')?.click();
+    case 'kumanda': return kumandaAc();
+    case 'bildirimAc': return bildirimAc();
+    case 'bildirimKapat': return bildirimKapat();
+    case 'bildirimDene':
+      try { const r = await api('/api/push/dene', {}); r.ok ? bildir('Deneme bildirimi gönderildi.') : bildir(r.mesaj, true); } catch (er) { bildir(er.message, true); }
+      return;
     case 'pdf': return pdfPaylas();
     case 'ekranKaydet': {
       S.mesgul.add('ekran:goruntu'); ciz();

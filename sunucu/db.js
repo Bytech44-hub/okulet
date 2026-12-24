@@ -127,6 +127,15 @@ CREATE TABLE IF NOT EXISTS ariza(
   cozum_zaman INTEGER,
   cozen TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS push_abone(
+  id INTEGER PRIMARY KEY,
+  oturum_id INTEGER NOT NULL,     -- bildirim cihaza (oturuma) bağlıdır
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  dk INTEGER NOT NULL DEFAULT 5,  -- dersten kaç dakika önce hatırlatılır
+  olusturma INTEGER NOT NULL
+);
 `);
 
 // Eski yerel veritabanları için eksik kolonları ekle

@@ -25,13 +25,14 @@ import urllib.request
 import zipfile
 import zlib
 
-SURUM = '0.3.0'
+SURUM = '0.4.0'
 DIZIN = os.environ.get('TAHTA_DIZIN') or os.path.join(os.path.expanduser('~'), '.config', 'tahta-anahtari')
 AYAR_DOSYASI = os.path.join(DIZIN, 'ayar.json')
 VERI_DOSYASI = os.path.join(DIZIN, 'veri.json')
 OLAY_DOSYASI = os.path.join(DIZIN, 'olaylar.json')
 GUNCELLEME_DOSYASI = os.path.join(DIZIN, 'guncelleme.json')
 OTOKAPANIS_DOSYASI = os.path.join(DIZIN, 'otokapanis.json')
+SUNUM_DIZIN = os.path.join(DIZIN, 'sunum')
 TARAYICI_DIZIN = os.path.join(DIZIN, 'tarayici')  # gösterim için ayrı profil: kendi açtığımız pencereyi kapatabilelim
 
 GUNLER = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar']
@@ -117,17 +118,18 @@ def ham_gonder(sunucu, yol, veri, token, tur='image/png', zaman_asimi=60):
 
 
 # ---------------------------------------------------------------- ekran görüntüsü
-def png_yaz(g, y, satirlar):
+def png_yaz(g, y, satirlar, seviye=6):
     """RGB satırlarından PNG dosyası üretir (yalnızca standart kitaplık)."""
     def parca(tur, veri):
         return len(veri).to_bytes(4, 'big') + tur + veri + (zlib.crc32(tur + veri) & 0xffffffff).to_bytes(4, 'big')
     ham = b''.join(b'\x00' + bytes(r) for r in satirlar)
     ihdr = g.to_bytes(4, 'big') + y.to_bytes(4, 'big') + bytes([8, 2, 0, 0, 0])
-    return b'\x89PNG\r\n\x1a\n' + parca(b'IHDR', ihdr) + parca(b'IDAT', zlib.compress(ham, 6)) + parca(b'IEND', b'')
+    return b'\x89PNG\r\n\x1a\n' + parca(b'IHDR', ihdr) + parca(b'IDAT', zlib.compress(ham, seviye)) + parca(b'IEND', b'')
 
 
-def xlib_yakala():
-    """X11 kök penceresinin görüntüsünü ctypes ile alır (ek program gerektirmez)."""
+def xlib_yakala(adim=1, seviye=6):
+    """X11 kök penceresinin görüntüsünü ctypes ile alır (ek program gerektirmez).
+    adim > 1 ise her adim'inci piksel alınır (önizleme için küçültülmüş görüntü)."""
     import ctypes
     import ctypes.util
     x = ctypes.cdll.LoadLibrary(ctypes.util.find_library('X11') or 'libX11.so.6')
@@ -164,20 +166,21 @@ def xlib_yakala():
             ham = ctypes.string_at(i.data, i.bytes_per_line * y)
             bgr = i.red_mask == 0xff0000
             satirlar = []
-            for s in range(y):
+            g2, a4 = len(range(0, g, adim)), 4 * adim
+            for s in range(0, y, adim):
                 r = ham[s * i.bytes_per_line: s * i.bytes_per_line + g * 4]
-                out = bytearray(g * 3)
-                out[0::3], out[1::3], out[2::3] = (r[2::4], r[1::4], r[0::4]) if bgr else (r[0::4], r[1::4], r[2::4])
+                out = bytearray(g2 * 3)
+                out[0::3], out[1::3], out[2::3] = (r[2::a4], r[1::a4], r[0::a4]) if bgr else (r[0::a4], r[1::a4], r[2::a4])
                 satirlar.append(out)
         finally:
             x.XFree(im.contents.data)
             x.XFree(im)
-        return png_yaz(g, y, satirlar)
+        return png_yaz(g2, len(satirlar), satirlar, seviye)
     finally:
         x.XCloseDisplay(d)
 
 
-def ekran_yakala():
+def ekran_yakala(onizleme=False):
     """Ekranın PNG görüntüsünü döndürür. Önce X11 (ctypes), olmazsa kurulu ekran görüntüsü programları."""
     hatalar = []
     deneme = os.environ.get('TAHTA_TEST_EKRAN')  # yalnızca geliştirme/deneme için hazır görüntü
@@ -186,6 +189,8 @@ def ekran_yakala():
             return f.read()
     if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
         try:
+            if onizleme:
+                return xlib_yakala(adim=2, seviye=1)
             return xlib_yakala()
         except Exception as e:  # noqa: BLE001
             hatalar.append(f'xlib: {e}')
@@ -248,7 +253,7 @@ class Ag:
 
     def durum_paketi(self):
         a = self.ajan
-        return {'durum': a.durum, 'kilit_zamani': a.kilit_zamani, 'surum': SURUM,
+        return {'durum': a.durum, 'kilit_zamani': a.kilit_zamani, 'surum': SURUM, 'acan_id': a.acan_id if a.durum == 'acik' else None,
                 'veri_surumu': a.veri.get('veri_surumu'), 'islenen': list(a.islenen)}
 
     def olay_ekle(self, olay, yontem='', ogretmen_id=None, ayrinti=''):
@@ -270,7 +275,10 @@ class Ag:
                     self.gonder.set()  # bağlantı geri geldi: biriken olayları gönder
                 self.bagli, self.kayit_gecersiz, bekle = True, False, 2
                 for k in c.get('komutlar', []):
-                    self.ajan.gelen.put(k)
+                    if k.get('komut') in ('kumanda', 'onizleme'):
+                        self.ajan.hizli_komut(k)  # arayüz döngüsünü beklemeden, hemen
+                    else:
+                        self.ajan.gelen.put(k)
                 if c.get('senkron'):
                     self.senkron_gerekli = True
             except SunucuHatasi as e:
@@ -352,9 +360,8 @@ user_pref("browser.tabs.warnOnClose", false);
 '''
 
 
-def tarayici_ac(url, tam_ekran=True, mikrofon=False):
-    """Bağlantıyı ayrı profilli yeni bir tarayıcı sürecinde açar; süreci döndürür.
-    mikrofon: yalnızca kendi sınıf araçları sayfamızda (ses ölçer) izin sormadan mikrofon verilir."""
+def tarayici_ac(url, tam_ekran=True):
+    """Bağlantıyı ayrı profilli yeni bir tarayıcı sürecinde açar; süreci döndürür."""
     os.makedirs(TARAYICI_DIZIN, exist_ok=True)
     ortak = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     for ad in ('chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome'):
@@ -364,8 +371,6 @@ def tarayici_ac(url, tam_ekran=True, mikrofon=False):
                      '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
                      '--disable-session-crashed-bubble', '--password-store=basic']
             komut += ['--start-fullscreen'] if tam_ekran else ['--start-maximized']
-            if mikrofon:
-                komut.append('--use-fake-ui-for-media-stream')
             return subprocess.Popen(komut + ['--new-window', url], **ortak)
     for ad in ('firefox-esr', 'firefox'):
         exe = shutil.which(ad)
@@ -373,7 +378,7 @@ def tarayici_ac(url, tam_ekran=True, mikrofon=False):
             profil = os.path.join(TARAYICI_DIZIN, 'firefox')
             os.makedirs(profil, exist_ok=True)
             with open(os.path.join(profil, 'user.js'), 'w', encoding='utf-8') as f:
-                f.write(FIREFOX_AYAR + f'user_pref("media.navigator.permission.disabled", {"true" if mikrofon else "false"});\n')
+                f.write(FIREFOX_AYAR)
             komut = [exe, '--profile', profil, '--no-remote'] + (['--kiosk'] if tam_ekran else [])
             return subprocess.Popen(komut + [url], **ortak)
     return subprocess.Popen(['xdg-open', url], **ortak)  # bilinen tarayıcı yoksa varsayılanla
@@ -404,6 +409,133 @@ def guc_komutu(ne):
         except (OSError, subprocess.TimeoutExpired):
             pass
     return False
+
+
+# ---------------------------------------------------------------- kumanda: tuş, tıklama, ses
+KUMANDA_TUSLARI = {'sonraki': 'Next', 'onceki': 'Prior', 'bas': 'Home', 'son': 'End', 'siyah': 'b'}
+
+
+class Girdi:
+    """Tahtaya klavye ve fare olayı gönderir: önce XTest (ctypes, ek program gerekmez), olmazsa xdotool."""
+
+    def __init__(self):
+        self.kilit = threading.Lock()
+        self.x = self.xt = self.d = None
+
+    def _ac(self):
+        if self.d:
+            return True
+        if os.environ.get('XDG_SESSION_TYPE') == 'wayland':
+            return False
+        try:
+            import ctypes
+            import ctypes.util
+            x = ctypes.cdll.LoadLibrary(ctypes.util.find_library('X11') or 'libX11.so.6')
+            xt = ctypes.cdll.LoadLibrary(ctypes.util.find_library('Xtst') or 'libXtst.so.6')
+            x.XOpenDisplay.restype = ctypes.c_void_p
+            x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            x.XStringToKeysym.restype = ctypes.c_ulong
+            x.XStringToKeysym.argtypes = [ctypes.c_char_p]
+            x.XKeysymToKeycode.restype = ctypes.c_ubyte
+            x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            x.XFlush.argtypes = [ctypes.c_void_p]
+            x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+            x.XDisplayWidth.argtypes = x.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            xt.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+            xt.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+            xt.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+            d = x.XOpenDisplay(None)
+            if not d:
+                return False
+            self.x, self.xt, self.d = x, xt, d
+            return True
+        except OSError:
+            return False
+
+    def tus(self, ad):
+        with self.kilit:
+            if self._ac():
+                kod = self.x.XKeysymToKeycode(self.d, self.x.XStringToKeysym(ad.encode()))
+                if kod:
+                    self.xt.XTestFakeKeyEvent(self.d, kod, 1, 0)
+                    self.xt.XTestFakeKeyEvent(self.d, kod, 0, 0)
+                    self.x.XFlush(self.d)
+                    return True
+        return self._xdotool(['key', ad])
+
+    def tikla(self, fx, fy):
+        with self.kilit:
+            if self._ac():
+                ekran = self.x.XDefaultScreen(self.d)
+                g, y = self.x.XDisplayWidth(self.d, ekran), self.x.XDisplayHeight(self.d, ekran)
+                self.xt.XTestFakeMotionEvent(self.d, -1, int(fx * (g - 1)), int(fy * (y - 1)), 0)
+                self.xt.XTestFakeButtonEvent(self.d, 1, 1, 0)
+                self.xt.XTestFakeButtonEvent(self.d, 1, 0, 30)
+                self.x.XFlush(self.d)
+                return True
+        return False
+
+    @staticmethod
+    def _xdotool(arg):
+        if not shutil.which('xdotool'):
+            return False
+        try:
+            return subprocess.run(['xdotool'] + arg, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+
+def ses_ayarla(ne):
+    """Ses düzeyi: PulseAudio/PipeWire (pactl), olmazsa ALSA (amixer)."""
+    pactl = {'ses_art': ['set-sink-volume', '@DEFAULT_SINK@', '+10%'], 'ses_azalt': ['set-sink-volume', '@DEFAULT_SINK@', '-10%'],
+             'sessiz': ['set-sink-mute', '@DEFAULT_SINK@', 'toggle']}[ne]
+    amixer = {'ses_art': '10%+', 'ses_azalt': '10%-', 'sessiz': 'toggle'}[ne]
+    for komut in (['pactl'] + pactl, ['amixer', '-q', '-D', 'pulse', 'sset', 'Master', amixer], ['amixer', '-q', 'sset', 'Master', amixer]):
+        if not shutil.which(komut[0]):
+            continue
+        try:
+            if subprocess.run(komut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
+# ---------------------------------------------------------------- sunum
+LO_AYAR = '''<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+</oor:items>
+'''
+TARAYICIDA_ACILAN = ('.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm', '.mp3')
+SLAYT = ('.ppt', '.pptx', '.pps', '.ppsx', '.odp')
+
+
+def sunum_ac(yol):
+    """Gönderilen dosyayı açar: PDF/resim/video tarayıcıda tam ekran, slaytlar LibreOffice sunum kipinde."""
+    uzanti = os.path.splitext(yol)[1].lower()
+    if uzanti in TARAYICIDA_ACILAN:
+        url = 'file://' + urllib.request.pathname2url(yol)
+        if uzanti == '.pdf':
+            url += '#view=Fit&zoom=page-fit'
+        return tarayici_ac(url, True)
+    ortak = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    lo = shutil.which('libreoffice') or shutil.which('soffice')
+    if lo:
+        # ayrı profil: öğretmenin açık LibreOffice'ine karışmaz, kilitlenince yalnızca bu pencere kapanır
+        profil = os.path.join(DIZIN, 'libreoffice')
+        ayar = os.path.join(profil, 'user', 'registrymodifications.xcu')
+        if not os.path.exists(ayar):
+            os.makedirs(os.path.dirname(ayar), exist_ok=True)
+            with open(ayar, 'w', encoding='utf-8') as f:
+                f.write(LO_AYAR)
+        komut = [lo, '-env:UserInstallation=file://' + urllib.request.pathname2url(profil), '--norestore', '--nologo']
+        if uzanti in SLAYT:
+            komut.append('--show')
+        return subprocess.Popen(komut + [yol], **ortak)
+    return subprocess.Popen(['xdg-open', yol], **ortak)
 
 
 RENK = {
@@ -439,6 +571,9 @@ class Ajan:
         self.usb_cikarilan = set()
         self.yakalama_bitti = False
         self.mini_mesaj_bitis = 0
+        self.girdi = Girdi()
+        self.onizleme_bitis = 0
+        self.onizleme_calisiyor = False
         self.girilen = ''
         self.hatali = []
         self.tus_kilidi = 0
@@ -706,6 +841,7 @@ class Ajan:
 
     def kilitle(self, yontem='', yerel=True):
         self.gosterimi_kapat()
+        self.onizleme_bitis = 0
         if self.durum == 'kilitli':
             return
         self.durum = 'kilitli'
@@ -800,6 +936,16 @@ class Ajan:
             self.ekran_kaydet(k.get('ogretmen_id'), k.get('id'))
         elif ne == 'gosterim_kapat':
             self.gosterimi_kapat()
+        elif ne == 'sunum' and k.get('url') and self.durum == 'acik':
+            threading.Thread(target=self._sunum_indir, args=(k,), daemon=True).start()
+        elif ne == '_sunum_ac' and self.durum == 'acik':
+            self.gosterimi_kapat()
+            try:
+                self.gosterim = sunum_ac(k['yol'])
+                self.gosterim_dugme.pack(side='right', padx=(0, self.p(10)))
+                self._mini_konumla()
+            except OSError as e:
+                self.ag.olay_ekle('sunum açılamadı', '', k.get('ogretmen_id'), str(e)[:180])
         elif ne in ('kapat', 'yeniden'):
             self.ag.olay_ekle('kapatılıyor' if ne == 'kapat' else 'yeniden başlatılıyor', 'yönetici')
             # önce sunucuya yanıt gitsin, sonra kapat
@@ -823,12 +969,72 @@ class Ajan:
             self.kilit_zamani = max(self.kilit_zamani or 0, bitis)
         self.gosterimi_kapat()
         try:
-            sunucu = self.ayar['sunucu'].rstrip('/')
-            self.gosterim = tarayici_ac(url, tam_ekran, mikrofon=url.startswith(sunucu + '/sahne'))
+            self.gosterim = tarayici_ac(url, tam_ekran)
             self.gosterim_dugme.pack(side='right', padx=(0, self.p(10)))
             self._mini_konumla()
         except OSError as e:
             self.ag.olay_ekle('gösterim açılamadı', 'yönetici', None, str(e))
+
+    # ---- sunum, kumanda, önizleme
+    def _sunum_indir(self, k):
+        try:
+            ad = os.path.basename(str(k.get('ad') or 'sunum')).lstrip('.') or 'sunum'
+            shutil.rmtree(SUNUM_DIZIN, ignore_errors=True)
+            os.makedirs(SUNUM_DIZIN, exist_ok=True)
+            yol = os.path.join(SUNUM_DIZIN, ad)
+            r = urllib.request.Request(self.ayar['sunucu'].rstrip('/') + k['url'], headers={
+                'User-Agent': f'TahtaAnahtari/{SURUM}', 'Authorization': 'Bearer ' + self.ayar['token']})
+            with urllib.request.urlopen(r, timeout=120) as yanit, open(yol, 'wb') as f:
+                shutil.copyfileobj(yanit, f)
+            self.gelen.put({'komut': '_sunum_ac', 'yol': yol, 'ogretmen_id': k.get('ogretmen_id')})
+        except Exception as e:  # noqa: BLE001
+            self.ag.olay_ekle('sunum indirilemedi', '', k.get('ogretmen_id'), str(e)[:180])
+
+    def hizli_komut(self, k):
+        """Kumanda ve önizleme komutları ağ iş parçacığında hemen işlenir (tkinter'a dokunmaz)."""
+        try:
+            if self.durum != 'acik':
+                pass
+            elif k.get('komut') == 'onizleme':
+                self.onizleme_bitis = time.time() + min(120, int(k.get('sn') or 40))
+                if not self.onizleme_calisiyor:
+                    self.onizleme_calisiyor = True
+                    threading.Thread(target=self._onizleme_dongu, daemon=True).start()
+            elif k.get('tikla'):
+                if not self.girdi.tikla(float(k['tikla']['x']), float(k['tikla']['y'])):
+                    self.ag.olay_ekle('kumanda çalışmadı', 'dokunma', k.get('ogretmen_id'), 'XTest / xdotool bulunamadı')
+            elif k.get('tus') in ('ses_art', 'ses_azalt', 'sessiz'):
+                ses_ayarla(k['tus'])
+            elif k.get('tus') in KUMANDA_TUSLARI:
+                if not self.girdi.tus(KUMANDA_TUSLARI[k['tus']]):
+                    self.ag.olay_ekle('kumanda çalışmadı', k['tus'], k.get('ogretmen_id'), 'XTest / xdotool bulunamadı')
+        except Exception as e:  # noqa: BLE001
+            self.ag.olay_ekle('kumanda hatası', '', None, str(e)[:180])
+        if k.get('id'):
+            self.islenen.append(str(k['id']))
+        self.ag.gonder.set()
+
+    def _onizleme_dongu(self):
+        hata_sayisi = 0
+        try:
+            while time.time() < self.onizleme_bitis and self.durum == 'acik':
+                bas = time.time()
+                try:
+                    veri = ekran_yakala(onizleme=True)
+                    r = ham_gonder(self.ayar['sunucu'], '/api/tahta/onizleme', veri, self.ayar['token'],
+                                   'image/png' if veri[:4] == b'\x89PNG' else 'image/jpeg', zaman_asimi=20)
+                    if r.get('devam') is False:
+                        break
+                    hata_sayisi = 0
+                except Exception as e:  # noqa: BLE001
+                    hata_sayisi += 1
+                    if hata_sayisi == 3:
+                        self.ag.olay_ekle('önizleme alınamadı', '', None, str(e)[:180])
+                    if hata_sayisi >= 5:
+                        break
+                time.sleep(max(0.3, 1.0 - (time.time() - bas)))
+        finally:
+            self.onizleme_calisiyor = False
 
     def gosterimi_kapat(self):
         sureci_kapat(self.gosterim)

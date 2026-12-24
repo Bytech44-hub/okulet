@@ -10,7 +10,7 @@ if (!cloudEnabled && process.env.RENDER) {
   throw new Error('TURSO_DATABASE_URL tanımlı değil. Render diski kalıcı olmadığı için veriler silinirdi; sunucu başlatılmadı.');
 }
 
-const TABLES = ['ayarlar', 'ogretmenler', 'oturumlar', 'anahtarlar', 'tahtalar', 'zil', 'program', 'gunluk', 'ogrenciler', 'yoklama', 'degisiklik', 'ariza'];
+const TABLES = ['ayarlar', 'ogretmenler', 'oturumlar', 'anahtarlar', 'tahtalar', 'zil', 'program', 'gunluk', 'ogrenciler', 'yoklama', 'degisiklik', 'ariza', 'push_abone'];
 const CHUNK = 2000;
 let db = null, epoch = 0, fenced = false;
 

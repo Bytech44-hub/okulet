@@ -136,3 +136,21 @@ textarea.giris-alani { font-size: 15px; min-height: 70px; resize: vertical; font
 .dok-kamera .alt-bar { display: flex; gap: 8px; padding: 12px 16px calc(env(safe-area-inset-bottom) + 12px); background: #0d152e; }
 .dok-kamera .alt-bar > * { flex: 1; }
 .dok-kamera .bilgi { position: absolute; top: calc(env(safe-area-inset-top) + 12px); left: 12px; background: rgba(13,21,46,.75); color: #fff; padding: 6px 12px; border-radius: 99px; font-size: 13px; }
+
+/* Kumanda ve canlı önizleme */
+.kumanda { position: fixed; inset: 0; background: #0d152e; color: #fff; z-index: 30; display: flex; flex-direction: column; padding: calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 14px); gap: 10px; overflow-y: auto; }
+.kum-ust { display: flex; align-items: center; gap: 8px; }
+.kum-ust b { flex: 1; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kum-ust button { background: #1e2b5c; color: #fff; border-radius: 99px; padding: 8px 12px; font-size: 13px; font-weight: 650; }
+.onizleme { position: relative; background: #000; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; flex: none; }
+.onizleme img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.onizleme .bekle { position: absolute; inset: 0; display: grid; place-items: center; color: #9aa6c7; font-size: 14px; text-align: center; padding: 16px; }
+.onizleme .nokta { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; border: 3px solid var(--turuncu); pointer-events: none; animation: nokta .6s ease-out forwards; }
+@keyframes nokta { to { transform: scale(1.8); opacity: 0; } }
+.kum-not { font-size: 12px; color: #9aa6c7; text-align: center; }
+.kum-ana { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; flex: 1; min-height: 120px; max-height: 220px; }
+.kum-ana button { border-radius: 20px; background: #1e2b5c; color: #fff; font-size: 22px; font-weight: 750; }
+.kum-ana button.ileri { background: var(--turuncu); }
+.kum-ana button:active, .kum-izgara button:active { transform: scale(.97); }
+.kum-izgara { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.kum-izgara button { background: #16214a; color: #fff; border-radius: 14px; min-height: 52px; font-size: 14px; font-weight: 650; }

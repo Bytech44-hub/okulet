@@ -9,7 +9,7 @@ Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen si
 | Yönetim paneli | `sunucu/public/yonetim.html` | `/yonetim` adresi: öğretmen, tahta, program, günlük. |
 | Tahta ajanı | `ajan/` | Pardus'ta çalışan kilit ekranı (Python + tkinter). `dist/tahta-anahtari.pyz` tek dosya. |
 
-## Özellikler (sürüm 0.3)
+## Özellikler (sürüm 0.4)
 
 - Davet karekodu ya da koduyla okula bağlanma (7 gün geçerli, tek kullanımlık). Telefonu bağlı olmayan öğretmenlere toplu davet kartı yazdırma.
 - Tahtayı telefondan açma, kilitleme, süreyi 15 dk uzatma. İsteğe bağlı Face ID / parmak izi doğrulaması.
@@ -24,13 +24,18 @@ Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen si
 - **Ortak hesap** (0.1.1): başka okulun öğretmenleri tek bağlantıyla bağlanır, izinli saat aralığı vardır.
 - **Toplu işlemler** (0.2): yönetim panelinden tüm tahtaları açma/kilitleme, bilgisayarları kapatma ya da yeniden başlatma.
 - **Duyuru** (0.3): seçili tahtalarda, kilitliyken bile tam ekran duyuru ve zil sesi.
-- **Sınıf araçları** (0.3): telefondan ya da tahtaya dokunarak geri sayım, rastgele öğrenci seçici (herkes seçilmeden tekrar etmez), ses düzeyi göstergesi. Tahtada tam ekran açılır.
+- **Sınıf araçları** (0.3): telefondan ya da tahtaya dokunarak geri sayım, rastgele öğrenci seçici (herkes seçilmeden tekrar etmez). Tahtada tam ekran açılır.
 - **Doküman kamerası** (0.3): telefon kamerası deftere/kitaba tutulur, görüntü tahtada canlı görünür (yaklaşık 3 kare/sn).
 - **Tahta ekranını PDF olarak alma** (0.3): "Ekranı kaydet" (telefondan ya da tahtadaki düğmeden). Görüntüler sunucuda 24 saat bellekte durur; telefon bunları PDF yapıp paylaşır (WhatsApp vb.).
 - **Yoklama** (0.3): sınıf listesinden dokunarak; panelde güne göre gelmeyenler. Öğrenci listesi e-Okul'dan kopyala-yapıştır ile yüklenir.
 - **Ders değişikliği / nöbet** (0.3): panelden girilir; derse girecek öğretmenin telefonunda ve tahtanın kilit ekranında görünür.
 - **Arıza bildirimi** (0.3): öğretmen telefondan bildirir; "bilişim sorumlusu" yapılan öğretmen telefonunda görüp kapatır.
 - **Enerji ve güvenlik** (0.3): her gün otomatik kapanış saati, kilitliyken ekranı karartma, kilitliyken takılan USB belleği çıkarma.
+- **Ders hatırlatma** (0.4): öğretmen Ayarlar'dan açar; her dersten 3/5/10/15 dk önce telefona bildirim gelir (sınıf, ders, tahtanın durumu). Ders değişiklikleri hesaba katılır.
+- **Sunum gönderme** (0.4): öğretmen telefondan dosya seçer (PDF, PowerPoint, Word, Excel, resim, video; en çok 40 MB), tahtada tam ekran açılır. Slaytlar LibreOffice sunum kipinde, PDF/resim/video tarayıcıda açılır. Dosya sunucuda en çok 3 saat bellekte durur.
+- **Kumanda** (0.4): telefondan sonraki/önceki slayt, başa dön, siyah ekran, ses +/−/sessiz, sunumu kapatma. Önizleme görüntüsüne dokunmak tahtada o noktaya tıklar.
+- **Canlı önizleme** (0.4): kumanda ekranında tahta ekranı yaklaşık saniyede bir yenilenir. Telefon izlemeyi bırakınca tahta 40 sn içinde görüntü göndermeyi durdurur.
+- Sunum, kumanda ve önizleme yalnızca tahta açıkken ve tahtayı açan öğretmende (ya da bilişim sorumlusunda) çalışır.
 - **Bağlantı / video gösterme** (0.2): seçili tahtalarda aynı anda bir bağlantı açılır (tam ekran, sesli otomatik oynatma). Kilitli tahta gösterim süresi boyunca açılır. Tahtada "Gösterimi kapat" düğmesi çıkar; kilitlenince gösterim de kapanır.
 
 ## Yerelde çalıştırma
@@ -77,6 +82,16 @@ Kapatılan tahta internetten açılamaz. Sabah kendiliğinden açılsın isterse
 ## Gösterim
 
 Tarayıcı ayrı bir profille açılır (`~/.config/tahta-anahtari/tarayici`), öğretmenin kendi tarayıcısına dokunulmaz. Önce Chromium / Chrome, yoksa Firefox (kiosk kipi) kullanılır.
+
+## Ders hatırlatma bildirimi
+
+Web Push kullanılır (sunucu VAPID anahtarını ilk açılışta kendisi üretir, ayarlarda saklar). iPhone'da bildirim için uygulama **ana ekrana eklenmiş** olmalı (iOS 16.4+) ve ana ekrandaki simgeden açılmalıdır. Android'de Chrome'da doğrudan çalışır.
+Render'ın ücretsiz sunucusu 15 dk istek gelmezse uyur; tahtalar sürekli bağlı olduğu için okul saatlerinde uyanık kalır.
+
+## Kumanda
+
+Tuş ve tıklamalar X11 XTest ile gönderilir (ek program gerekmez), olmazsa `xdotool` denenir. Wayland oturumunda kumanda çalışmaz. Ses için `pactl`, yoksa `amixer` kullanılır.
+Slaytlar ayrı bir LibreOffice profiliyle açılır (`~/.config/tahta-anahtari/libreoffice`), öğretmenin açık belgelerine karışmaz; tahta kilitlenince sunum da kapanır.
 
 ## Ekran görüntüsü
 

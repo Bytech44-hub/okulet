@@ -13,7 +13,7 @@ button { font:inherit; border:0; cursor:pointer; color:inherit; }
 .ust .ad { font-size:3.2vh; font-weight:800; }
 .ust .alt { color:var(--soluk); font-size:2.2vh; }
 .ust .saat { font-size:5vh; font-weight:800; font-variant-numeric:tabular-nums; }
-.araclar { display:grid; grid-template-columns:1.25fr 1fr 1fr; gap:2vw; padding:0 3vw 3vh; height:90vh; }
+.araclar { display:grid; grid-template-columns:1.25fr 1fr; gap:2vw; padding:0 3vw 3vh; height:90vh; }
 .kart { background:var(--kart); border-radius:3vh; padding:3vh 2vw; display:flex; flex-direction:column; align-items:center; min-height:0; }
 .kart h2 { margin:0 0 2vh; font-size:3vh; color:var(--soluk); font-weight:700; letter-spacing:.04em; text-transform:uppercase; align-self:flex-start; }
 .halka { position:relative; width:min(46vh,30vw); aspect-ratio:1; }
@@ -30,12 +30,6 @@ button { font:inherit; border:0; cursor:pointer; color:inherit; }
 .secilen .no { font-size:3vh; color:var(--soluk); margin-top:1vh; }
 .secilen .isim.donuyor { animation:don .12s linear infinite; color:var(--soluk); }
 @keyframes don { 50% { opacity:.4; transform:translateY(-4px); } }
-.olcer { flex:1; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2vh; }
-.cubuk { width:12vh; flex:1; max-height:50vh; background:var(--kart2); border-radius:2vh; position:relative; overflow:hidden; }
-.cubuk .dolu { position:absolute; left:0; right:0; bottom:0; height:0; background:var(--yesil); transition:height .12s, background .3s; }
-.cubuk .sinir { position:absolute; left:-4px; right:-4px; height:4px; background:#fff; opacity:.7; }
-.olcer .durum { font-size:4vh; font-weight:800; }
-.olcer input { width:80%; accent-color:var(--turuncu); }
 .soluk { color:var(--soluk); font-size:2.2vh; text-align:center; }
 .kamera { position:fixed; inset:0; background:#000; display:none; }
 .kamera img { width:100%; height:100%; object-fit:contain; }
@@ -60,14 +54,6 @@ body.kameraModu .kamera { display:block; }
     <div class="secenek"><button class="ana" id="secDugme">Öğrenci seç</button></div>
     <div class="soluk" id="secBilgi"></div>
   </div>
-  <div class="kart"><h2>Ses düzeyi</h2>
-    <div class="olcer">
-      <div class="cubuk"><div class="dolu" id="dolu"></div><div class="sinir" id="sinirCizgi"></div></div>
-      <div class="durum" id="sesDurum">Kapalı</div>
-      <input type="range" id="sinir" min="20" max="90" value="60" title="Sınır">
-      <div class="secenek" style="margin-top:0"><button class="ana" id="sesDugme">Ölçeri aç</button></div>
-    </div>
-  </div>
 </div>
 <div class="kamera"><img id="kare" alt=""><div class="bekle" id="kameraBekle">Telefonunuzda "Kamerayı başlat"a dokunun.<br>Görüntü burada görünecek.</div><div class="etiket">Doküman kamerası</div></div>
 <div class="hata" id="hata"></div>
@@ -76,7 +62,7 @@ body.kameraModu .kamera { display:block; }
 const $ = s => document.querySelector(s);
 const A = new URLSearchParams(location.hash.slice(1)).get('a') || '';
 const q = (yol, ek = '') => `/api/sahne/${yol}?a=${encodeURIComponent(A)}${ek}`;
-let D = { seq: 0 }, fark = 0, sesAcik = false, kareSeq = '', sonSecimN = 0, bittiCaldi = false;
+let D = { seq: 0 }, fark = 0, kareSeq = '', sonSecimN = 0, bittiCaldi = false;
 
 function hataGoster(m) { const h = $('#hata'); h.textContent = m; h.style.display = 'grid'; }
 async function islem(govde) {
@@ -92,7 +78,6 @@ function uygula(d) {
   if (D.tahta) { $('#tahtaAd').textContent = D.tahta + ' · Sınıf araçları'; $('#okulAd').textContent = D.okul || ''; }
   if (D.secim && D.secim.n !== sonSecimN) { sonSecimN = D.secim.n; secimGoster(D.secim); }
   if (!D.secim && D.ogrenci_sayisi === 0) $('#secBilgi').textContent = 'Bu sınıfın öğrenci listesi yüklenmemiş.';
-  if (D.ses !== sesAcik) D.ses ? sesAc() : sesKapat();
   if (JSON.stringify(eski.sayac) !== JSON.stringify(D.sayac)) bittiCaldi = false;
   if (D.mod === 'kamera' && !kameraDongu.calisiyor) kameraDongu();
 }
@@ -158,49 +143,15 @@ function cerceve() {
   requestAnimationFrame(cerceve);
 }
 
-// ---- ses ölçer ----
-let ses = null;
-async function sesAc() {
-  sesAcik = true; $('#sesDugme').textContent = 'Ölçeri kapat';
-  try {
-    const akis = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    const ctx = new AudioContext(), kaynak = ctx.createMediaStreamSource(akis), an = ctx.createAnalyser();
-    an.fftSize = 2048; kaynak.connect(an);
-    ses = { akis, ctx, an, veri: new Float32Array(an.fftSize), duz: 0 };
-    olc();
-  } catch { $('#sesDurum').textContent = 'Mikrofon yok'; }
-}
-function sesKapat() {
-  sesAcik = false; $('#sesDugme').textContent = 'Ölçeri aç'; $('#sesDurum').textContent = 'Kapalı'; $('#dolu').style.height = '0';
-  if (ses) { ses.akis.getTracks().forEach(t => t.stop()); ses.ctx.close(); ses = null; }
-}
-function olc() {
-  if (!ses) return;
-  ses.an.getFloatTimeDomainData(ses.veri);
-  let t = 0; for (const v of ses.veri) t += v * v;
-  const db = 20 * Math.log10(Math.sqrt(t / ses.veri.length) + 1e-9);   // yaklaşık -90..0
-  const duzey = Math.min(100, Math.max(0, (db + 70) * 1.6));
-  ses.duz = ses.duz * 0.85 + duzey * 0.15;
-  const sinir = Number($('#sinir').value), dolu = $('#dolu'), d = $('#sesDurum');
-  dolu.style.height = ses.duz + '%';
-  const renk = ses.duz > sinir ? 'var(--kirmizi)' : ses.duz > sinir * 0.75 ? 'var(--sari)' : 'var(--yesil)';
-  dolu.style.background = renk; d.style.color = renk;
-  d.textContent = ses.duz > sinir ? 'Çok gürültülü!' : ses.duz > sinir * 0.75 ? 'Biraz sessiz' : 'Sessiz';
-  requestAnimationFrame(olc);
-}
-const sinirCiz = () => { $('#sinirCizgi').style.bottom = $('#sinir').value + '%'; };
-$('#sinir').oninput = sinirCiz;
-
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.dk) return islem({ islem: 'sayac', dk: Number(b.dataset.dk) });
   if (b.id === 'sayacDur') return islem({ islem: 'sayac_dur' });
   if (b.id === 'secDugme') return islem({ islem: 'sec' });
-  if (b.id === 'sesDugme') return islem({ islem: 'ses', acik: !sesAcik });
 });
 
 if (!A) hataGoster('Bu sayfa tahtada telefondan açılır.');
-else { sinirCiz(); cerceve(); durumDongu(); }
+else { cerceve(); durumDongu(); }
 </script>
 </body>
 </html>

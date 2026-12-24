@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { db, dataDir, hazir } from './db.js';
 import { flush } from './cloud.js';
 import * as gv from './guvenlik.js';
+import * as push from './push.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -83,7 +84,7 @@ function veriDegisti() {
 const canli = new Map();
 function cAl(id) {
   let c = canli.get(id);
-  if (!c) canli.set(id, c = { sonGorulme: 0, durum: 'kilitli', kilitZamani: null, kuyruk: [], bekleyen: null, olayBekleyenler: new Set(), surum: '', ip: '' });
+  if (!c) canli.set(id, c = { sonGorulme: 0, durum: 'kilitli', kilitZamani: null, kuyruk: [], bekleyen: null, olayBekleyenler: new Set(), surum: '', ip: '', acanId: null });
   return c;
 }
 const cevrimici = c => simdi() - c.sonGorulme < CEVRIMICI_MS;
@@ -125,6 +126,7 @@ function olayBekle(c, komutId, ms) {
 function durumGuncelle(c, b, req, olayMi) {
   c.durum = b.durum === 'acik' ? 'acik' : 'kilitli';
   c.kilitZamani = Number(b.kilit_zamani) || null;
+  c.acanId = c.durum === 'acik' ? Number(b.acan_id) || null : null;
   c.sonGorulme = simdi();
   c.ip = ipAl(req);
   if (b.surum) c.surum = metin(b.surum, 20);
@@ -206,6 +208,7 @@ yol('GET', '/api/ben', ({ req }) => {
     bugun: bugunDersleri(ogr, zm, sinifTahta),
     degisiklikler: db.prepare('SELECT tarih, sinif, ders_no, eski_ad, aciklama FROM degisiklik WHERE ogretmen_ad = ? AND tarih >= ? ORDER BY tarih, ders_no LIMIT 20').all(ogr.ad, z.tarih),
     bilisim: !!ogr.bilisim,
+    bildirim_dk: db.prepare('SELECT dk FROM push_abone WHERE oturum_id = ? ORDER BY id DESC').get(o.id)?.dk ?? null,
     arizalar: ogr.bilisim ? arizaListesi("WHERE a.durum = 'acik'") : undefined
   };
 });
@@ -236,6 +239,7 @@ function arizaListesi(kosul = '', ...p) {
 yol('POST', '/api/cikis', ({ req }) => {
   const { o } = ogretmenAl(req);
   db.prepare('DELETE FROM anahtarlar WHERE oturum_id = ?').run(o.id);
+  db.prepare('DELETE FROM push_abone WHERE oturum_id = ?').run(o.id);
   db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
   return { ok: true };
 });
@@ -280,11 +284,11 @@ yol('POST', '/api/meydan', ({ req }) => {
 
 const OLAY_ADI = { ac: 'açıldı', kilitle: 'kilitlendi', uzat: 'süre uzatıldı' };
 // Yalnızca yönetim panelinden gönderilebilen komutlar
-const YONETICI_OLAY = { ...OLAY_ADI, duyuru: 'duyuru gösterildi', goster: 'bağlantı gösterildi', gosterim_kapat: 'gösterim kapatıldı', kapat: 'kapatma komutu verildi', yeniden: 'yeniden başlatma komutu verildi' };
+const YONETICI_OLAY = { ...OLAY_ADI, sunum: 'sunum gönderildi', duyuru: 'duyuru gösterildi', goster: 'bağlantı gösterildi', gosterim_kapat: 'gösterim kapatıldı', kapat: 'kapatma komutu verildi', yeniden: 'yeniden başlatma komutu verildi' };
 
 /** Panelden gelen komutun ek bilgilerini (bağlantı, süre) denetler. */
 function komutEki(b) {
-  if (!YONETICI_OLAY[b.komut]) hata(400, 'Geçersiz komut.');
+  if (!YONETICI_OLAY[b.komut] || b.komut === 'sunum') hata(400, 'Geçersiz komut.');
   if (b.komut === 'duyuru') {
     const m = metin(b.metin, 300);
     if (!m) hata(400, 'Duyuru metni boş olamaz.');
@@ -485,6 +489,7 @@ yol('DELETE', '/api/yonetim/oturum/:id', ({ req, params }) => {
   const o = db.prepare("SELECT * FROM oturumlar WHERE id = ? AND tur = 'ogretmen'").get(Number(params.id));
   if (!o) hata(404, 'Cihaz bulunamadı.');
   db.prepare('DELETE FROM anahtarlar WHERE oturum_id = ?').run(o.id);
+  db.prepare('DELETE FROM push_abone WHERE oturum_id = ?').run(o.id);
   db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
   gunlukYaz({ ogretmen_id: o.sahip_id, olay: 'cihaz kaldırıldı', yontem: 'yönetici', ayrinti: o.cihaz });
   return { ok: true };
@@ -503,6 +508,7 @@ yol('POST', '/api/yonetim/ogretmen/:id/sifirla', ({ req, params }) => {
   yonetici(req);
   const id = Number(params.id);
   islem(() => {
+    aboneSil(id);
     db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
     db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
     db.prepare('UPDATE ogretmenler SET gizli = ? WHERE id = ?').run(crypto.randomBytes(20).toString('hex'), id);
@@ -516,6 +522,7 @@ yol('DELETE', '/api/yonetim/ogretmen/:id', ({ req, params }) => {
   yonetici(req);
   const id = Number(params.id);
   islem(() => {
+    aboneSil(id);
     db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
     db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
     db.prepare('DELETE FROM ogretmenler WHERE id = ?').run(id);
@@ -639,11 +646,11 @@ yol('POST', '/api/yonetim/enerji', ({ req, b }) => {
 const sahneler = new Map(), sahneAnahtar = new Map();
 function sahneAl(id) {
   let s = sahneler.get(id);
-  if (!s) sahneler.set(id, s = { seq: 1, mod: 'araclar', sayac: null, secim: null, ses: false, secilenler: new Set(), kare: null, kareSeq: 0, token: null, sonGorulme: 0, dinle: new Set(), kareDinle: new Set() });
+  if (!s) sahneler.set(id, s = { seq: 1, mod: 'araclar', sayac: null, secim: null, secilenler: new Set(), kare: null, kareSeq: 0, token: null, sonGorulme: 0, dinle: new Set(), kareDinle: new Set() });
   return s;
 }
 const sahneAcik = s => simdi() - s.sonGorulme < 30_000;
-const sahneOzet = s => ({ seq: s.seq, mod: s.mod, sayac: s.sayac, secim: s.secim, ses: s.ses, acik: sahneAcik(s) });
+const sahneOzet = s => ({ seq: s.seq, mod: s.mod, sayac: s.sayac, secim: s.secim, acik: sahneAcik(s) });
 function uyandir(kume) { for (const f of [...kume]) f(); }
 function sahneDegisti(s) { s.seq++; uyandir(s.dinle); }
 function bekleYa(kume, kosul, ms) {
@@ -669,8 +676,7 @@ function sahneIslem(t, s, b) {
     const o = aday[crypto.randomInt(aday.length)];
     s.secilenler.add(o.id);
     s.secim = { ad: o.ad, no: o.no, n: (s.secim?.n || 0) + 1, kalan: aday.length - 1 }; s.mod = 'araclar';
-  } else if (ne === 'ses') { s.ses = !!b.acik; s.mod = 'araclar'; }
-  else if (ne === 'araclar' || ne === 'kamera') s.mod = ne;
+  } else if (ne === 'araclar' || ne === 'kamera') s.mod = ne;
   else hata(400, 'Geçersiz işlem.');
   sahneDegisti(s);
   return { ok: true, sahne: sahneOzet(s) };
@@ -700,7 +706,7 @@ yol('POST', '/api/ekran/:id', async ({ req, params, b }) => {
   }
   if (b.islem === 'kapat') {
     if (s.token) sahneAnahtar.delete(s.token);
-    s.token = null; s.sonGorulme = 0; s.sayac = null; s.ses = false; s.kare = null;
+    s.token = null; s.sonGorulme = 0; s.sayac = null; s.kare = null;
     sahneDegisti(s);
     if (cevrimici(c)) await komutIlet(t, 'gosterim_kapat', ogr, 'uygulama', kisiAdi(o, ogr)).catch(() => {});
     return { ok: true, sahne: sahneOzet(s) };
@@ -940,11 +946,178 @@ yol('DELETE', '/api/yonetim/degisiklik/:id', ({ req, params }) => {
   return { ok: true };
 });
 
+// ===== Aşama 3: ders hatırlatma bildirimi, sunum gönderme, kumanda, canlı önizleme =====
+function aboneSil(ogretmenId) {
+  db.prepare("DELETE FROM push_abone WHERE oturum_id IN (SELECT id FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?)").run(ogretmenId);
+}
+const vapidBilgi = () => ({ ozel: ayarAl('vapid_ozel'), acik: ayarAl('vapid_acik'), konu: ayarAl('sunucu_adresi', 'https://tahta-anahtari.onrender.com') });
+const HATIRLATMA_DK = [3, 5, 10, 15];
+
+yol('GET', '/api/push/anahtar', ({ req }) => { ogretmenAl(req); return { acik: ayarAl('vapid_acik') }; });
+
+yol('POST', '/api/push/abone', ({ req, b }) => {
+  const { o } = ogretmenAl(req);
+  const endpoint = metin(b.endpoint, 1000), p256dh = metin(b.keys?.p256dh, 200), auth = metin(b.keys?.auth, 100);
+  if (!/^https:\/\//.test(endpoint) || !p256dh || !auth) hata(400, 'Bildirim aboneliği geçersiz.');
+  const dk = HATIRLATMA_DK.includes(Number(b.dk)) ? Number(b.dk) : 5;
+  db.prepare(`INSERT INTO push_abone(oturum_id, endpoint, p256dh, auth, dk, olusturma) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(endpoint) DO UPDATE SET oturum_id = excluded.oturum_id, p256dh = excluded.p256dh, auth = excluded.auth, dk = excluded.dk`)
+    .run(o.id, endpoint, p256dh, auth, dk, simdi());
+  if (origin(req).startsWith('https://')) ayarYaz('sunucu_adresi', origin(req));
+  return { ok: true, dk };
+});
+
+yol('POST', '/api/push/sil', ({ req, b }) => {
+  const { o } = ogretmenAl(req);
+  db.prepare('DELETE FROM push_abone WHERE oturum_id = ?' + (b.endpoint ? ' AND endpoint = ?' : '')).run(...[o.id, b.endpoint].filter(Boolean));
+  return { ok: true };
+});
+
+async function pushGonder(abone, veri, ttl) {
+  const r = await push.gonder(abone, veri, vapidBilgi(), ttl);
+  if (r === 'gecersiz') { db.prepare('DELETE FROM push_abone WHERE id = ?').run(abone.id); flush().catch(() => {}); }
+  return r;
+}
+
+yol('POST', '/api/push/dene', async ({ req }) => {
+  const { o } = ogretmenAl(req);
+  sinirla('pushdene:' + o.id, 5);
+  const aboneler = db.prepare('SELECT * FROM push_abone WHERE oturum_id = ?').all(o.id);
+  if (!aboneler.length) hata(400, 'Bu cihazda bildirim açık değil.');
+  const sonuc = await Promise.all(aboneler.map(a => pushGonder(a, { baslik: 'Tahta Anahtarı', metin: 'Bildirimler çalışıyor. Derslerinizden önce burada hatırlatma göreceksiniz.', etiket: 'deneme', url: '/' }, 120)));
+  return { ok: sonuc.includes('ok'), mesaj: sonuc.includes('ok') ? null : 'Bildirim gönderilemedi. Bildirimi kapatıp yeniden açın.' };
+});
+
+const hatirlatilan = new Set();
+let hatirlatmaGunu = '';
+/** Her 30 sn: aboneliği olan öğretmenlerin bugünkü derslerine bakar, zamanı gelen hatırlatmayı gönderir. */
+async function hatirlatmaTur() {
+  const z = trZaman();
+  if (hatirlatmaGunu !== z.tarih) { hatirlatilan.clear(); hatirlatmaGunu = z.tarih; }
+  const aboneler = db.prepare(`SELECT p.*, o.sahip_id FROM push_abone p JOIN oturumlar o ON o.id = p.oturum_id WHERE o.tur = 'ogretmen'`).all();
+  if (!aboneler.length) return;
+  const zil = zilListesi(), zm = new Map(zil.map(r => [r.ders_no, r]));
+  const tahtalar = db.prepare('SELECT * FROM tahtalar').all(), sinifTahta = new Map(tahtalar.map(t => [t.sinif, t.id]));
+  const dak = s => { const [h, m] = String(s).split(':').map(Number); return h * 60 + m; };
+  const isler = [], dersOnbellek = new Map();
+  for (const a of aboneler) {
+    if (!dersOnbellek.has(a.sahip_id)) {
+      const ogr = db.prepare('SELECT * FROM ogretmenler WHERE id = ?').get(a.sahip_id);
+      dersOnbellek.set(a.sahip_id, ogr && ogr.tur !== 'ortak' ? bugunDersleri(ogr, zm, sinifTahta).filter(d => !d.devredildi && d.bas) : []);
+    }
+    for (const d of dersOnbellek.get(a.sahip_id)) {
+      const kalan = dak(d.bas) - z.dk;
+      // 2 dk'lık pencere: zamanlayıcı bir turu kaçırsa da hatırlatma gider
+      if (kalan > a.dk || kalan < a.dk - 2 || kalan < 0) continue;
+      const anahtar = `${a.id}:${d.ders_no}`;
+      if (hatirlatilan.has(anahtar)) continue;
+      hatirlatilan.add(anahtar);
+      const t = d.tahta_id && tahtalar.find(x => x.id === d.tahta_id);
+      const durum = t ? tahtaBilgi(t).durum : null;
+      const ek = d.yerine ? ` · ${d.yerine} yerine` : '';
+      isler.push(pushGonder(a, {
+        baslik: `${d.ders_no}. ders ${kalan > 0 ? kalan + ' dk sonra' : 'başlıyor'} · ${d.sinif}`,
+        metin: `${d.ders} · ${d.bas}–${d.bit}${ek}${durum === 'kilitli' ? ' · Tahtayı açmak için dokunun' : durum === 'cevrimdisi' ? ' · Tahta çevrimdışı' : ''}`,
+        etiket: `ders-${z.tarih}-${d.ders_no}`, url: '/'
+      }, 15 * 60));
+    }
+  }
+  await Promise.all(isler);
+}
+
+// ---- tahtayı açan öğretmenin araçları için izin ----
+function tahtaIzni(id, ogr) {
+  const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(id));
+  if (!t) hata(404, 'Tahta bulunamadı.');
+  const c = cAl(t.id);
+  if (!cevrimici(c)) hata(409, 'Tahta çevrimdışı.');
+  if (c.durum !== 'acik') hata(409, 'Önce tahtayı açın.');
+  if (c.acanId && c.acanId !== ogr.id && !ogr.bilisim) hata(403, 'Bu tahtayı başka bir öğretmen açtı. Sunum, kumanda ve önizleme yalnızca tahtayı açan öğretmende çalışır.');
+  return { t, c };
+}
+
+// ---- sunum gönderme (dosya bellekte en çok 3 saat) ----
+const SUNUM_UZANTI = ['pdf', 'pptx', 'ppt', 'ppsx', 'pps', 'odp', 'docx', 'doc', 'odt', 'xlsx', 'xls', 'ods', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'mp4', 'webm', 'mp3'];
+const sunumlar = [];
+let sunumNo = 0;
+function sunumTemizle() {
+  const sinir = simdi() - 3 * 3600e3;
+  for (let i = sunumlar.length - 1; i >= 0; i--) if (sunumlar[i].zaman < sinir) sunumlar.splice(i, 1);
+  let toplam = sunumlar.reduce((a, s) => a + s.veri.length, 0);
+  while (toplam > 120e6 && sunumlar.length) toplam -= sunumlar.shift().veri.length;
+}
+
+yol('POST', '/api/sunum/:id', async ({ req, params, query, b }) => {
+  const { o, ogr } = ogretmenAl(req);
+  const { t } = tahtaIzni(params.id, ogr);
+  const ad = metin(query.ad, 120).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_') || 'sunum';
+  const uzanti = (ad.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+  if (!SUNUM_UZANTI.includes(uzanti)) hata(400, 'Bu dosya türü gönderilemez. PDF, PowerPoint, Word, Excel, resim ya da video seçin.');
+  if (!Buffer.isBuffer(b) || b.length < 10) hata(400, 'Dosya boş.');
+  for (let i = sunumlar.length - 1; i >= 0; i--) if (sunumlar[i].tahta_id === t.id) sunumlar.splice(i, 1); // tahta başına bir dosya
+  const s = { id: ++sunumNo, tahta_id: t.id, ogretmen_id: ogr.id, ad, veri: b, zaman: simdi() };
+  sunumlar.push(s); sunumTemizle();
+  const r = await komutIlet(t, 'sunum', ogr, 'uygulama', kisiAdi(o, ogr), { url: `/api/tahta/sunum/${s.id}`, ad, boyut: b.length, etiket: ad });
+  return { ok: r.ok, mesaj: r.mesaj };
+}, { ham: 40_000_000 });
+
+yol('GET', '/api/tahta/sunum/:id', ({ req, params }) => {
+  const t = tahtaAl(req);
+  const s = sunumlar.find(x => x.id === Number(params.id) && x.tahta_id === t.id);
+  if (!s) hata(404, 'Dosyanın süresi dolmuş.');
+  return { $ham: s.veri, $tur: 'application/octet-stream' };
+});
+
+// ---- kumanda: tuşlar, ses, dokunma ----
+const KUMANDA_TUS = ['sonraki', 'onceki', 'bas', 'son', 'siyah', 'ses_art', 'ses_azalt', 'sessiz'];
+yol('POST', '/api/kumanda/:id', async ({ req, params, b }) => {
+  const { o, ogr } = ogretmenAl(req);
+  const { t } = tahtaIzni(params.id, ogr);
+  sinirla('kumanda:' + ogr.id, 240, 60_000);
+  if (b.tus === 'kapat') return komutIlet(t, 'gosterim_kapat', ogr, 'kumanda', kisiAdi(o, ogr));
+  let ek;
+  if (b.tikla) {
+    const x = Number(b.tikla.x), y = Number(b.tikla.y);
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) hata(400, 'Geçersiz dokunma.');
+    ek = { tikla: { x, y } };
+  } else if (KUMANDA_TUS.includes(b.tus)) ek = { tus: b.tus };
+  else hata(400, 'Geçersiz tuş.');
+  const r = await komutIlet(t, 'kumanda', ogr, 'kumanda', kisiAdi(o, ogr), ek);
+  return { ok: r.ok, mesaj: r.mesaj };
+});
+
+// ---- canlı önizleme: telefon izlerken tahta saniyede bir ekran görüntüsü yollar ----
+const onizlemeler = new Map();
+const onizlemeAl = id => { let p = onizlemeler.get(id); if (!p) onizlemeler.set(id, p = { kare: null, tur: '', seq: 0, bitis: 0, dinle: new Set() }); return p; };
+
+yol('GET', '/api/onizleme/:id', async ({ req, query, params }) => {
+  const { ogr } = ogretmenAl(req);
+  const { t } = tahtaIzni(params.id, ogr);
+  const p = onizlemeAl(t.id);
+  if (p.bitis < simdi() + 15_000) { // tahtaya "izleniyor" de; telefon izlemeyi bırakınca 40 sn içinde durur
+    p.bitis = simdi() + 40_000;
+    komutGonder(t.id, { id: rastgele(8), komut: 'onizleme', sn: 40 });
+  }
+  await bekleYa(p.dinle, () => p.kare && String(p.seq) !== String(query.seq), 8_000);
+  if (!p.kare || String(p.seq) === String(query.seq)) return { yok: true };
+  return { $ham: p.kare, $tur: p.tur, $baslik: { 'X-Seq': String(p.seq) } };
+});
+
+yol('POST', '/api/tahta/onizleme', ({ req, b }) => {
+  const t = tahtaAl(req);
+  const tur = b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : null;
+  if (!tur) hata(400, 'Desteklenmeyen görüntü.');
+  const p = onizlemeAl(t.id);
+  p.kare = b; p.tur = tur; p.seq++;
+  uyandir(p.dinle);
+  return { ok: true, devam: p.bitis > simdi() };
+}, { ham: 6_000_000 });
+
 // ---------- dosyalar ----------
 const TURLER = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json',
-  '.pyz': 'application/octet-stream', '.sh': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8'
+  '.pyz': 'application/octet-stream', '.ico': 'image/x-icon', '.sh': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8'
 };
 const GUVENLIK = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' };
 
@@ -1031,10 +1204,13 @@ await hazir;
 if (!ayarAl('acil_gizli')) ayarYaz('acil_gizli', crypto.randomBytes(20).toString('hex'));
 if (!ayarAl('veri_surumu')) ayarYaz('veri_surumu', simdi());
 yoneticiSifresi();
+if (!ayarAl('vapid_ozel')) { const v = push.vapidUret(); ayarYaz('vapid_ozel', v.ozel); ayarYaz('vapid_acik', v.acik); }
+setInterval(() => hatirlatmaTur().catch(e => console.error('Hatırlatma:', e.message)), 30_000).unref();
 // Eski kayıtları temizle: 180 günden eski günlük, 90 gündür kullanılmayan oturum
 setInterval(() => {
   db.prepare('DELETE FROM gunluk WHERE zaman < ?').run(simdi() - 180 * 86400e3);
   db.prepare('DELETE FROM oturumlar WHERE son_kullanim < ?').run(simdi() - 90 * 86400e3);
+  db.prepare('DELETE FROM push_abone WHERE oturum_id NOT IN (SELECT id FROM oturumlar)').run();
   flush().catch(() => {});
 }, 6 * 3600e3).unref();
 await flush();

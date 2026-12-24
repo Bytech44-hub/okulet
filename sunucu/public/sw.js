@@ -1,5 +1,5 @@
 // Uygulama dosyalarını önbelleğe alır: internet yokken de açılır ve internetsiz kod çalışır.
-const ONBELLEK = 'tahta-anahtari-v3';
+const ONBELLEK = 'tahta-anahtari-v4';
 const DOSYALAR = ['/', '/app.js', '/stil.css', '/ikon.svg', '/manifest.webmanifest', '/lib/jsQR.js'];
 
 self.addEventListener('install', e => {
@@ -21,4 +21,24 @@ self.addEventListener('fetch', e => {
       return r;
     }).catch(() => caches.match(anahtar))
   );
+});
+
+// Ders hatırlatma bildirimleri
+self.addEventListener('push', e => {
+  let v = {};
+  try { v = e.data ? e.data.json() : {}; } catch { v = { metin: e.data?.text() }; }
+  e.waitUntil(self.registration.showNotification(v.baslik || 'Tahta Anahtarı', {
+    body: v.metin || '', tag: v.etiket || undefined, renotify: !!v.etiket, icon: '/ikon-192.png', badge: '/ikon-192.png',
+    data: { url: v.url || '/' }
+  }));
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const hedef = new URL(e.notification.data?.url || '/', location.origin).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(liste => {
+    const acik = liste.find(c => new URL(c.url).origin === location.origin);
+    if (acik) return acik.focus();
+    return self.clients.openWindow(hedef);
+  }));
 });
