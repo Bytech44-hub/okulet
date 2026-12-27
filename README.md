@@ -19,6 +19,7 @@ Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen si
 - Kilit ekranında saat, ders ilerleme halkası, sınıfın günlük programı.
 - Öğretmenin günlük ve haftalık programı, şu anki ve sıradaki ders kartı.
 - Dijital pano yedeğinden (.json) zil saatleri, program ve öğretmenleri içe aktarma.
+- Programda tek ad altında yazılmış öğretmenleri ("A.KAYA - Z.BAĞCI") ayırma: Öğretmenler → Ayır.
 - Günlük: kim, hangi tahtayı, ne zaman, hangi yöntemle açtı.
 - Ajan kendini günceller: sunucuya yeni `.pyz` yüklenince tahtalar kilitliyken yeni sürüme geçer.
 - **Ortak hesap** (0.1.1): başka okulun öğretmenleri tek bağlantıyla bağlanır, izinli saat aralığı vardır.

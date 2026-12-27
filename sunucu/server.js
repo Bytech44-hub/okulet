@@ -189,12 +189,15 @@ yol('POST', '/api/eslestir', ({ req, b }) => {
   return { token };
 });
 
+// Öğretmenin kendi adıyla ya da ayrılmış birleşik adla ("A.KAYA - Z.BAĞCI") geçen dersleri; ad ?1'dir.
+const DERSI = '(ogretmen_ad = ?1 OR ogretmen_ad IN (SELECT b.birlesik_ad FROM birlesik b WHERE b.ogretmen_ad = ?1))';
+
 yol('GET', '/api/ben', ({ req }) => {
   const { o, ogr } = ogretmenAl(req);
   const z = trZaman(), zil = zilListesi(), zm = new Map(zil.map(r => [r.ders_no, r]));
   const tahtalar = db.prepare('SELECT * FROM tahtalar ORDER BY ad').all();
   const sinifTahta = new Map(tahtalar.map(t => [t.sinif, t.id]));
-  const hafta = db.prepare('SELECT gun, ders_no, sinif, ders FROM program WHERE ogretmen_ad = ? ORDER BY gun, ders_no').all(ogr.ad)
+  const hafta = db.prepare(`SELECT gun, ders_no, sinif, ders FROM program WHERE ${DERSI} ORDER BY gun, ders_no`).all(ogr.ad)
     .map(r => ({ ...r, bas: zm.get(r.ders_no)?.bas || '', bit: zm.get(r.ders_no)?.bit || '', tahta_id: sinifTahta.get(r.sinif) ?? null }));
   return {
     ogretmen: { id: ogr.id, ad: ogr.ad, brans: ogr.brans, tur: ogr.tur, kisi: ogr.tur === 'ortak' ? o.cihaz : null, saat: saatMetni(ogr), saat_uygun: saatUygun(ogr) },
@@ -219,7 +222,7 @@ function bugunDersleri(ogr, zm, sinifTahta) {
   const deg = db.prepare('SELECT * FROM degisiklik WHERE tarih = ?').all(z.tarih);
   const bul = (sinif, no) => deg.find(d => d.sinif === sinif && d.ders_no === no);
   const ek = r => ({ ...r, bas: zm.get(r.ders_no)?.bas || '', bit: zm.get(r.ders_no)?.bit || '', tahta_id: sinifTahta.get(r.sinif) ?? null });
-  const liste = db.prepare('SELECT gun, ders_no, sinif, ders FROM program WHERE ogretmen_ad = ? AND gun = ?').all(ogr.ad, z.gun).map(r => {
+  const liste = db.prepare(`SELECT gun, ders_no, sinif, ders FROM program WHERE ${DERSI} AND gun = ?2`).all(ogr.ad, z.gun).map(r => {
     const d = bul(r.sinif, r.ders_no);
     return ek(d && d.ogretmen_ad !== ogr.ad ? { ...r, devredildi: d.ogretmen_ad } : r);
   });
@@ -424,7 +427,7 @@ yol('GET', '/api/yonetim/ozet', ({ req }) => {
     cihazlar: o.tur === 'ortak' ? db.prepare("SELECT id, cihaz, olusturma, son_kullanim FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ? ORDER BY cihaz").all(o.id) : undefined,
     cihaz: sayi("SELECT COUNT(*) n FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?", o.id),
     anahtar: sayi('SELECT COUNT(*) n FROM anahtarlar WHERE ogretmen_id = ?', o.id),
-    ders: sayi('SELECT COUNT(*) n FROM program WHERE ogretmen_ad = ?', o.ad)
+    ders: sayi(`SELECT COUNT(*) n FROM program WHERE ${DERSI}`, o.ad)
   }));
   const tahtalar = db.prepare('SELECT * FROM tahtalar ORDER BY ad').all().map(t => ({
     ...tahtaBilgi(t), ip: cAl(t.id).ip, kurulum: t.kurulum_son > simdi() ? t.kurulum : null
@@ -518,15 +521,43 @@ yol('POST', '/api/yonetim/ogretmen/:id/sifirla', ({ req, params }) => {
   return { ok: true };
 });
 
+function ogretmenSil(id) {
+  aboneSil(id);
+  db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
+  db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
+  db.prepare('DELETE FROM birlesik WHERE ogretmen_ad = (SELECT ad FROM ogretmenler WHERE id = ?)').run(id);
+  db.prepare('DELETE FROM ogretmenler WHERE id = ?').run(id);
+}
+
+/** Programda tek ad altında geçen öğretmenleri ayırır: dersler her birinde görünür, birleşik kayıt silinir. */
+yol('POST', '/api/yonetim/ogretmen/:id/ayir', ({ req, params, b }) => {
+  yonetici(req);
+  const ogr = db.prepare("SELECT * FROM ogretmenler WHERE id = ? AND tur = 'ogretmen'").get(Number(params.id));
+  if (!ogr) hata(404, 'Öğretmen bulunamadı.');
+  const adlar = [...new Set((Array.isArray(b.adlar) ? b.adlar : []).map(a => metin(a, 80).toLocaleUpperCase('tr-TR')).filter(Boolean))];
+  if (adlar.length < 2 || adlar.length > 10) hata(400, 'En az iki farklı öğretmen adı girin.');
+  if (adlar.includes(ogr.ad)) hata(400, 'Birleşik adı değil, öğretmenlerin kendi adlarını girin.');
+  for (const ad of adlar) if (db.prepare("SELECT 1 FROM ogretmenler WHERE ad = ? AND tur = 'ortak'").get(ad)) hata(409, `${ad} bir ortak hesap adı.`);
+  const brans = ogr.brans || db.prepare('SELECT ders FROM program WHERE ogretmen_ad = ? GROUP BY ders ORDER BY COUNT(*) DESC').get(ogr.ad)?.ders || '';
+  let yeni = 0;
+  islem(() => {
+    for (const ad of adlar) {
+      if (!db.prepare('SELECT 1 FROM ogretmenler WHERE ad = ?').get(ad)) {
+        db.prepare('INSERT INTO ogretmenler(ad, brans, gizli, olusturma) VALUES(?,?,?,?)').run(ad, metin(brans, 60), crypto.randomBytes(20).toString('hex'), simdi());
+        yeni++;
+      }
+      db.prepare('INSERT OR IGNORE INTO birlesik(birlesik_ad, ogretmen_ad) VALUES(?,?)').run(ogr.ad, ad);
+    }
+    ogretmenSil(ogr.id);
+    gunlukYaz({ olay: 'öğretmen ayrıldı', yontem: 'yönetici', ayrinti: `${ogr.ad} → ${adlar.join(', ')}` });
+  });
+  veriDegisti();
+  return { ok: true, yeni };
+});
+
 yol('DELETE', '/api/yonetim/ogretmen/:id', ({ req, params }) => {
   yonetici(req);
-  const id = Number(params.id);
-  islem(() => {
-    aboneSil(id);
-    db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
-    db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
-    db.prepare('DELETE FROM ogretmenler WHERE id = ?').run(id);
-  });
+  islem(() => ogretmenSil(Number(params.id)));
   veriDegisti();
   return { ok: true };
 });
@@ -610,6 +641,7 @@ yol('POST', '/api/yonetim/ice-aktar', ({ req, b }) => {
     let yeniOgretmen = 0, yeniTahta = 0;
     for (const ad of new Set(satirlar.map(s => s[4]).filter(Boolean))) {
       if (db.prepare('SELECT 1 FROM ogretmenler WHERE ad = ?').get(ad)) continue;
+      if (db.prepare('SELECT 1 FROM birlesik WHERE birlesik_ad = ?').get(ad)) continue; // daha önce ayrılmış
       const br = Object.entries(brans).find(([k]) => k.toLocaleUpperCase('tr-TR') === ad)?.[1]?.branch || '';
       db.prepare('INSERT INTO ogretmenler(ad, brans, gizli, olusturma) VALUES(?,?,?,?)').run(ad, metin(br, 60), crypto.randomBytes(20).toString('hex'), simdi());
       yeniOgretmen++;
@@ -930,7 +962,7 @@ yol('POST', '/api/yonetim/degisiklik', ({ req, b }) => {
   if (!ogr) hata(400, 'Derse girecek öğretmeni listeden seçin.');
   const gun = new Date(tarih + 'T12:00:00Z').getUTCDay() || 7;
   const eski = db.prepare('SELECT ogretmen_ad FROM program WHERE sinif = ? AND gun = ? AND ders_no = ?').get(sinif, gun, dersNo)?.ogretmen_ad || '';
-  if (eski === ogr.ad) hata(400, 'Bu ders zaten o öğretmenin.');
+  if (eski === ogr.ad || db.prepare('SELECT 1 FROM birlesik WHERE birlesik_ad = ? AND ogretmen_ad = ?').get(eski, ogr.ad)) hata(400, 'Bu ders zaten o öğretmenin.');
   db.prepare(`INSERT INTO degisiklik(tarih, sinif, ders_no, ogretmen_ad, eski_ad, aciklama, olusturma) VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(tarih, sinif, ders_no) DO UPDATE SET ogretmen_ad = excluded.ogretmen_ad, eski_ad = excluded.eski_ad, aciklama = excluded.aciklama`)
     .run(tarih, sinif, dersNo, ogr.ad, eski, metin(b.aciklama, 120), simdi());

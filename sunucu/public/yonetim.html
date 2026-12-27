@@ -190,6 +190,7 @@ function ogretmenler() {
       <td>${x.ders}</td><td>${x.cihaz ? `<span class="durum acik">${x.cihaz} cihaz</span>` : '<span class="durum">Bağlı değil</span>'}</td>
       <td>${x.anahtar ? '<span class="durum acik">Etkin</span>' : '<span class="soluk">—</span>'}</td>
       <td class="islem"><button class="dugme kucuk ikincil" data-bilisim="${x.id}" data-deger="${x.bilisim ? '' : '1'}" title="Arıza bildirimlerini telefonunda görür">${x.bilisim ? 'Bilişim ✓' : 'Bilişim yap'}</button>
+        ${birlesikMi(x.ad) ? `<button class="dugme kucuk turuncu" data-ayir="${x.id}" title="Tek ad altında yazılmış öğretmenleri ayrı ayrı kaydeder">Ayır</button>` : ''}
         <button class="dugme kucuk" data-davet="${x.id}">Davet</button>
         ${x.cihaz || x.anahtar ? `<button class="dugme kucuk ikincil" data-sifirla="${x.id}">Cihazları sıfırla</button>` : ''}
         <button class="dugme kucuk tehlike" data-ogrsil="${x.id}">Sil</button></td></tr>`).join('') || '<tr><td colspan="6" class="soluk">Henüz öğretmen yok. Ders programını içe aktarınca öğretmenler kendiliğinden eklenir.</td></tr>'}
@@ -433,7 +434,7 @@ async function toplu(komut, b) {
     else if (komut === 'goster') Object.assign(govde, { url: z.querySelector('#tUrl').value, dk: Number(z.querySelector('#tDk').value), tam_ekran: z.querySelector('#tTam').checked });
     else if (!confirm(`${tahta_ids.length} bilgisayar için emin misiniz?`)) return;
     e.target.disabled = true;
-    try { topluSonuc(await api('/api/yonetim/toplu', govde)); z.remove(); yukle(); }
+    try { topluSonuc(await api('/api/yonetim/toplu', govde)); z.remove(); bildir('Öğretmenler ayrıldı.'); yukle(); }
     catch (err) { bildir(err.message, true); e.target.disabled = false; }
   };
 }
@@ -443,6 +444,23 @@ async function yoklamaYukle(tarih) {
   catch (e) { bildir(e.message, true); }
 }
 document.addEventListener('change', e => { if (e.target.id === 'yoklamaTarih') yoklamaYukle(e.target.value); });
+
+const adParcalari = ad => ad.split(/\s*[-–\/,+&]\s*/).filter(Boolean);
+const birlesikMi = ad => adParcalari(ad).length > 1;
+
+function ogretmenAyir(id) {
+  const ogr = S.veri.ogretmenler.find(o => o.id === id), parca = adParcalari(ogr.ad);
+  const z = modal(`<h3>Öğretmenleri ayır</h3>
+    <div class="soluk"><b>${k(ogr.ad)}</b> kaydının ${ogr.ders} saatlik dersi aşağıdaki her öğretmende ayrı ayrı görünecek. Tam adlarını yazın; listede olan öğretmenin mevcut kaydı kullanılır. Birleşik kayıt silinir${ogr.cihaz ? ` ve ona bağlı <b>${ogr.cihaz} telefon</b> yeniden davet ister` : ''}. Programı yeniden içe aktarınca da ayrı kalırlar.</div>
+    <form id="ayirForm">${parca.map(p => `<label class="alan" style="margin-top:10px">${k(p)}</label><input class="ayirAd" list="ayirListe" placeholder="Ad Soyad" maxlength="80" required style="width:100%">`).join('')}
+      <datalist id="ayirListe">${S.veri.ogretmenler.filter(o => o.tur !== 'ortak' && o.id !== id).map(o => `<option value="${k(o.ad)}">`).join('')}</datalist>
+      <div class="satir" style="margin-top:12px"><button class="dugme turuncu">Ayır</button></div></form>`);
+  z.querySelector('#ayirForm').addEventListener('submit', async e => {
+    e.preventDefault(); e.stopPropagation();
+    try { await api(`/api/yonetim/ogretmen/${id}/ayir`, { adlar: [...z.querySelectorAll('.ayirAd')].map(i => i.value) }); z.remove(); bildir('Öğretmenler ayrıldı.'); yukle(); }
+    catch (h) { bildir(h.message, true); }
+  });
+}
 
 async function iceAktar() {
   const f = $('#dosya').files[0];
@@ -495,6 +513,7 @@ document.addEventListener('click', async e => {
     if (d.kurulum) return kurulum(id);
     if (d.acil) return acilKod(id);
     if (d.tahtasil) { if (!confirm('Tahta silinsin mi? Üzerindeki ajan çalışmayı bırakır.')) return; await api(`/api/yonetim/tahta/${id}`, undefined, 'DELETE'); return yukle(); }
+    if (d.ayir) return ogretmenAyir(Number(d.ayir));
     if (d.ogrsil) { if (!confirm('Öğretmen silinsin mi?')) return; await api(`/api/yonetim/ogretmen/${id}`, undefined, 'DELETE'); return yukle(); }
     if (d.sifirla) { if (!confirm('Öğretmenin tüm telefon bağlantıları ve Face ID kayıtları silinsin mi? Yeni davet kodu gerekecek.')) return; await api(`/api/yonetim/ogretmen/${id}/sifirla`, {}); bildir('Sıfırlandı.'); return yukle(); }
     if (d.eylem === 'topluDavet') return topluDavet();

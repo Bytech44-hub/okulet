@@ -76,6 +76,12 @@ CREATE TABLE IF NOT EXISTS program(
 );
 CREATE INDEX IF NOT EXISTS ix_program_ogr ON program(ogretmen_ad, gun);
 CREATE INDEX IF NOT EXISTS ix_program_sinif ON program(sinif, gun);
+CREATE TABLE IF NOT EXISTS birlesik(  -- programda tek ad altında geçen grup dersi öğretmenleri ("A.KAYA - Z.BAĞCI")
+  id INTEGER PRIMARY KEY,
+  birlesik_ad TEXT NOT NULL,      -- program.ogretmen_ad
+  ogretmen_ad TEXT NOT NULL,      -- gerçek öğretmen (ogretmenler.ad)
+  UNIQUE(birlesik_ad, ogretmen_ad)
+);
 CREATE TABLE IF NOT EXISTS gunluk(
   id INTEGER PRIMARY KEY,
   zaman INTEGER NOT NULL,
