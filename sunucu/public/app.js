@@ -174,9 +174,13 @@ function karekodCoz(metin) {
 let kameraAkisi = null;
 function kameraKapat() { kameraAkisi?.getTracks().forEach(t => t.stop()); kameraAkisi = null; }
 
+async function jsQRYukle() {
+  if (!window.jsQR) await new Promise((ok, red) => { const s = document.createElement('script'); s.src = '/lib/jsQR.js'; s.onload = ok; s.onerror = red; document.head.append(s); });
+}
+
 async function kameraAc() {
   try {
-    if (!window.jsQR) await new Promise((ok, red) => { const s = document.createElement('script'); s.src = '/lib/jsQR.js'; s.onload = ok; s.onerror = red; document.head.append(s); });
+    await jsQRYukle();
     kameraAkisi = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
   } catch {
     return bildir('Kamera açılamadı. Tahtadaki 6 haneli sayıyı elle girin.', true);
@@ -440,6 +444,13 @@ function sinifSayfasi() {
     <div class="alt">Telefon kamerasını deftere ya da kitaba tutun, görüntü tahtada canlı görünür.</div>
     <div class="dugmeler"><button class="dugme kucuk" data-eylem="dokKamera" ${acik ? '' : 'disabled'}>Kamerayı başlat</button></div></div>`;
 
+  const karekod = `<div class="kart"><h3>Karekodu tahtada aç</h3>
+    <div class="alt">Kitaptaki ya da kâğıttaki karekodu telefonla okutun, bağlantısı tahtada açılsın.</div>
+    ${!acik ? '<div class="alt" style="margin-top:8px;color:var(--sari)">Önce tahtayı açın.</div>'
+      : `<div class="dugmeler"><button class="dugme turuncu kucuk" data-eylem="qrTara">Karekod okut</button>
+        <button class="dugme kucuk" data-eylem="qrFotoSec">Fotoğraftan oku</button></div>
+        <input type="file" id="qrFoto" accept="image/*" hidden>`}</div>`;
+
   const resimler = d.goruntuler || [];
   const ekran = `<div class="kart"><h3>Tahta ekranı ve notlar</h3>
     <div class="alt">Tahtadaki yazı ve çizimleri kaydedin, PDF olarak öğrencilerle paylaşın. Görüntüler 24 saat saklanır.</div>
@@ -462,7 +473,7 @@ function sinifSayfasi() {
     <textarea class="giris-alani" id="arizaNot" maxlength="500" placeholder="Kısa açıklama (isteğe bağlı)" style="margin-top:8px">${kacis(S.arizaNot || '')}</textarea>
     <div class="dugmeler"><button class="dugme kucuk" data-eylem="arizaGonder">Bilişim sorumlusuna gönder</button></div></div>`;
 
-  return ust + sunum + araclar + kamera + ekran + yoklama + ariza + '</div>';
+  return ust + sunum + araclar + karekod + kamera + ekran + yoklama + ariza + '</div>';
 }
 
 async function ekranIslem(islem, ek = {}) {
@@ -513,6 +524,93 @@ function dokKameraDur(tahtaKapat) {
   dok.akis?.getTracks().forEach(t => t.stop()); dok.akis = null;
   $('#dokKutu')?.remove();
   if (tahtaKapat) api('/api/ekran/' + S.sinifId, { islem: 'kapat' }).catch(() => {});
+}
+
+// ---- karekod okutup bağlantısını tahtada açma ----
+const qr = { akis: null, tahtaId: null };
+function qrKapat() { qr.akis?.getTracks().forEach(t => t.stop()); qr.akis = null; $('#qrKutu')?.remove(); }
+
+/** Karekod metnini bağlantıya çevirir; bağlantı değilse null. */
+function qrBaglanti(metin) {
+  let m = metin.trim();
+  if (/^www\.\S+$/i.test(m)) m = 'https://' + m;
+  try { const u = new URL(m); return ['http:', 'https:'].includes(u.protocol) ? u : null; } catch { return null; }
+}
+
+/** Okunan adresi gösterir, onaylanınca tahtaya gönderir (kitap sayfasında birden çok karekod olabilir). */
+function qrOnay(metin, tekrar) {
+  const u = qrBaglanti(metin);
+  if (u?.origin === location.origin) return bildir('Bu karekod Tahta Anahtarı\'na ait, tahtada açılamaz.', true);
+  if (!u) return bildir('Bu karekodda internet bağlantısı yok.', true);
+  const kutu = document.createElement('div'); kutu.className = 'dok-kamera'; kutu.id = 'qrKutu';
+  kutu.innerHTML = `<div class="qr-onay"><div class="etiket">OKUNAN BAĞLANTI</div><div class="buyuk">${kacis(u.host)}</div><div class="adres">${kacis(u.href)}</div></div>
+    <div class="alt-bar"><button class="dugme ikincil" id="qrTekrar">${tekrar ? 'Yeniden okut' : 'Vazgeç'}</button><button class="dugme turuncu" id="qrGonder">Tahtada aç</button></div>`;
+  document.body.append(kutu);
+  kutu.querySelector('#qrTekrar').onclick = () => { qrKapat(); if (tekrar) qrTara(); };
+  kutu.querySelector('#qrGonder').onclick = async e => {
+    const dugme = e.currentTarget;
+    dugme.disabled = true; dugme.innerHTML = '<span class="donen"></span>';
+    try {
+      const r = await api('/api/baglanti/' + qr.tahtaId, { url: u.href });
+      if (!r.ok) throw new Error(r.mesaj || 'Tahta yanıt vermedi.');
+      qrKapat(); bildir('Bağlantı tahtada açılıyor.');
+      if (S.sekme === 'sinif') sinifYenile();
+    } catch (er) { bildir(er.message, true); dugme.disabled = false; dugme.textContent = 'Tahtada aç'; }
+  };
+}
+
+async function qrTara() {
+  if ($('#qrKutu')) return;
+  qr.tahtaId = S.sinifId;
+  const kutu = document.createElement('div'); kutu.className = 'dok-kamera'; kutu.id = 'qrKutu';
+  kutu.innerHTML = `<video playsinline muted autoplay></video><div class="bilgi">Karekodu ekranın ortasına getirin</div>
+    <div class="alt-bar"><button class="dugme ikincil">Vazgeç</button></div>`;
+  kutu.querySelector('button').onclick = qrKapat;
+  document.body.append(kutu);
+  let akis;
+  try {
+    await jsQRYukle();
+    akis = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) {
+    if (kutu.isConnected) qrKapat();
+    return bildir(e.name === 'NotAllowedError' ? 'Kamera izni verilmedi.' : 'Kamera açılamadı. "Fotoğraftan oku" ile deneyin.', true);
+  }
+  if (!kutu.isConnected) return akis.getTracks().forEach(t => t.stop()); // izin beklerken vazgeçildi
+  qr.akis = akis;
+  const video = kutu.querySelector('video'); video.srcObject = akis; await video.play().catch(() => {});
+  const tuval = document.createElement('canvas'), cz = tuval.getContext('2d', { willReadFrequently: true });
+  let sonHata = '';
+  while (kutu.isConnected) {
+    if (video.videoWidth) {
+      const k = Math.min(video.videoWidth, video.videoHeight), b = Math.min(720, k); // ortadaki kare
+      tuval.width = tuval.height = b;
+      cz.drawImage(video, (video.videoWidth - k) / 2, (video.videoHeight - k) / 2, k, k, 0, 0, b, b);
+      const sonuc = jsQR(cz.getImageData(0, 0, b, b).data, b, b);
+      if (sonuc?.data) {
+        const u = qrBaglanti(sonuc.data);
+        if (u && u.origin !== location.origin) { navigator.vibrate?.(60); qrKapat(); return qrOnay(sonuc.data, true); }
+        if (sonuc.data !== sonHata) { sonHata = sonuc.data; qrOnay(sonuc.data); } // uyarır, taramayı sürdürür
+      }
+    }
+    await new Promise(r => setTimeout(r, 80));
+  }
+}
+
+async function qrFotoOku(dosya) {
+  if (!dosya) return;
+  qr.tahtaId = S.sinifId;
+  try {
+    await jsQRYukle();
+    const bmp = await createImageBitmap(dosya);
+    const tuval = document.createElement('canvas'), cz = tuval.getContext('2d', { willReadFrequently: true });
+    for (const enBuyuk of [1000, 1800, 500]) { // tek boyutta okunmayan kod başka boyutta okunabiliyor
+      const o = Math.min(1, enBuyuk / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * o), h = Math.round(bmp.height * o);
+      tuval.width = w; tuval.height = h; cz.fillStyle = '#fff'; cz.fillRect(0, 0, w, h); cz.drawImage(bmp, 0, 0, w, h);
+      const sonuc = jsQR(cz.getImageData(0, 0, w, h).data, w, h);
+      if (sonuc?.data) return qrOnay(sonuc.data);
+    }
+    bildir('Fotoğrafta karekod bulunamadı. Daha yakından çekin.', true);
+  } catch { bildir('Fotoğraf okunamadı.', true); }
 }
 
 // ---- tahta ekranını PDF yapma ----
@@ -604,15 +702,17 @@ function sunumGonder(dosya) {
 }
 
 // ---- kumanda ve canlı önizleme ----
-const kum = { acik: false, tahtaId: null, seq: '', izle: true };
+// Önizleme veri harcar (sunucunun aylık kotası sınırlı): kapalı başlar, süre dolunca kendiliğinden durur.
+const ONIZLEME_SURE = 120_000;
+const kum = { acik: false, tahtaId: null, seq: '', izle: false, bitis: 0 };
 function kumandaAc(tahtaId = S.sinifId) {
   if ($('#kumKutu')) return;
-  Object.assign(kum, { acik: true, tahtaId, seq: '', izle: true });
+  Object.assign(kum, { acik: true, tahtaId, seq: '', izle: false, bitis: 0 });
   const t = tahtaBul(tahtaId);
   const kutu = document.createElement('div'); kutu.className = 'kumanda'; kutu.id = 'kumKutu';
-  kutu.innerHTML = `<div class="kum-ust"><b>${kacis(t?.ad || '')} · Kumanda</b><button id="kumIzle">Önizlemeyi durdur</button><button id="kumKapat">Kapat</button></div>
-    <div class="onizleme" id="kumAlan"><img id="kumResim" alt=""><div class="bekle" id="kumBekle">Tahta ekranı yükleniyor…</div></div>
-    <div class="kum-not">Görüntüye dokunarak tahtada tıklayabilirsiniz.</div>
+  kutu.innerHTML = `<div class="kum-ust"><b>${kacis(t?.ad || '')} · Kumanda</b><button id="kumIzle"></button><button id="kumKapat">Kapat</button></div>
+    <div class="onizleme" id="kumAlan"><img id="kumResim" alt=""><div class="bekle" id="kumBekle"></div></div>
+    <div class="kum-not">Önizleme açıkken görüntüye dokunarak tahtada tıklayabilirsiniz.</div>
     <div class="kum-ana"><button data-tus="onceki">‹ Önceki</button><button data-tus="sonraki" class="ileri">Sonraki ›</button></div>
     <div class="kum-izgara"><button data-tus="bas">Başa dön</button><button data-tus="siyah">Siyah ekran</button><button data-tus="kapat">Sunumu kapat</button>
       <button data-tus="ses_azalt">Ses −</button><button data-tus="sessiz">Sessiz</button><button data-tus="ses_art">Ses +</button></div>`;
@@ -620,13 +720,8 @@ function kumandaAc(tahtaId = S.sinifId) {
   kutu.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (b?.id === 'kumKapat') return kumandaKapat();
-    if (b?.id === 'kumIzle') {
-      kum.izle = !kum.izle; b.textContent = kum.izle ? 'Önizlemeyi durdur' : 'Önizlemeyi başlat';
-      $('#kumBekle').textContent = kum.izle ? 'Tahta ekranı yükleniyor…' : 'Önizleme durduruldu (veri harcamaz).';
-      $('#kumBekle').style.display = kum.izle ? '' : 'grid'; $('#kumResim').style.visibility = kum.izle ? '' : 'hidden';
-      if (kum.izle) onizlemeDongu();
-      return;
-    }
+    if (b?.id === 'kumIzle') return onizlemeAyarla(!kum.izle);
+    if (e.target.id === 'kumBekle' && !kum.izle) return onizlemeAyarla(true);
     if (b?.dataset.tus) { navigator.vibrate?.(25); return kumandaGonder({ tus: b.dataset.tus }); }
     const img = $('#kumResim');
     if (e.target === img && img.naturalWidth) {
@@ -638,13 +733,21 @@ function kumandaAc(tahtaId = S.sinifId) {
       kumandaGonder({ tikla: { x, y } });
     }
   });
-  onizlemeDongu();
+  onizlemeAyarla(false);
+}
+function onizlemeAyarla(acik, mesaj = 'Tahta ekranını görmek için buraya dokunun.') {
+  kum.izle = acik; kum.bitis = Date.now() + ONIZLEME_SURE;
+  if (!$('#kumKutu')) return;
+  $('#kumIzle').textContent = acik ? 'Önizlemeyi durdur' : 'Önizlemeyi başlat';
+  $('#kumBekle').textContent = acik ? 'Tahta ekranı yükleniyor…' : mesaj;
+  $('#kumBekle').style.display = 'grid'; $('#kumResim').style.visibility = acik ? '' : 'hidden';
+  if (acik) { kum.seq = ''; onizlemeDongu(); }
 }
 function noktaGoster(x, y) {
   const n = document.createElement('span'); n.className = 'nokta'; n.style.left = x + 'px'; n.style.top = y + 'px';
   $('#kumAlan')?.append(n); setTimeout(() => n.remove(), 600);
 }
-function kumandaKapat() { kum.acik = false; $('#kumKutu')?.remove(); }
+function kumandaKapat() { kum.acik = kum.izle = false; $('#kumKutu')?.remove(); }
 async function kumandaGonder(govde) {
   try {
     const r = await api('/api/kumanda/' + kum.tahtaId, govde);
@@ -656,6 +759,7 @@ async function onizlemeDongu() {
   if (onizlemeDongu.calisiyor) return;
   onizlemeDongu.calisiyor = true;
   while (kum.acik && kum.izle) {
+    if (document.hidden || Date.now() > kum.bitis) { onizlemeAyarla(false, 'Önizleme durdu. Sürdürmek için buraya dokunun.'); break; }
     try {
       const r = await fetch(`/api/onizleme/${kum.tahtaId}?seq=${kum.seq}`, { headers: { Authorization: 'Bearer ' + S.token } });
       if (!kum.acik || !kum.izle) break;
@@ -799,6 +903,7 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', e => {
   if (e.target.id === 'arizaTur') S.arizaTur = e.target.value;
   if (e.target.id === 'sunumDosya') { sunumGonder(e.target.files[0]); e.target.value = ''; }
+  if (e.target.id === 'qrFoto') { qrFotoOku(e.target.files[0]); e.target.value = ''; }
   if (e.target.id === 'bildirimDk' && S.ben.bildirim_dk) bildirimAc();
   if (e.target.id === 'yoklamaDers') {
     S.yoklamaDers = Number(e.target.value);
@@ -842,6 +947,8 @@ document.addEventListener('click', async e => {
   switch (el.dataset.eylem) {
     case 'anahtar': return anahtarEkle();
     case 'dokKamera': return dokKameraBaslat();
+    case 'qrTara': return qrTara();
+    case 'qrFotoSec': return $('#qrFoto')?.click();
     case 'sunumSec': return $('#sunumDosya')?.click();
     case 'kumanda': return kumandaAc();
     case 'bildirimAc': return bildirimAc();

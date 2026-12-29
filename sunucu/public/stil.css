@@ -104,7 +104,7 @@ label.k { display: block; font-size: 13px; font-weight: 600; color: var(--soluk)
 .gunler button { flex: 1; padding: 10px 0; border-radius: 12px; background: #fff; color: var(--soluk); font-weight: 650; box-shadow: var(--golge); min-width: 54px; }
 .gunler button.secili { background: var(--lacivert2); color: #fff; }
 
-#bildirim { position: fixed; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 84px); display: flex; justify-content: center; pointer-events: none; z-index: 10; }
+#bildirim { position: fixed; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 84px); display: flex; justify-content: center; pointer-events: none; z-index: 40; }
 #bildirim div { background: #1b2340; color: #fff; padding: 12px 16px; border-radius: 14px; font-size: 15px; box-shadow: 0 6px 24px rgba(0,0,0,.25); max-width: 460px; animation: gel .2s ease-out; }
 #bildirim div.hata { background: #a52828; }
 @keyframes gel { from { transform: translateY(10px); opacity: 0; } }
@@ -135,6 +135,10 @@ textarea.giris-alani { font-size: 15px; min-height: 70px; resize: vertical; font
 .dok-kamera video { flex: 1; width: 100%; min-height: 0; object-fit: contain; }
 .dok-kamera .alt-bar { display: flex; gap: 8px; padding: 12px 16px calc(env(safe-area-inset-bottom) + 12px); background: #0d152e; }
 .dok-kamera .alt-bar > * { flex: 1; }
+.qr-onay { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; padding: 24px; color: #fff; background: #0d152e; }
+.qr-onay .etiket { font-size: 13px; opacity: .7; }
+.qr-onay .buyuk { font-size: 26px; font-weight: 800; overflow-wrap: anywhere; }
+.qr-onay .adres { font-size: 15px; opacity: .85; overflow-wrap: anywhere; }
 .dok-kamera .bilgi { position: absolute; top: calc(env(safe-area-inset-top) + 12px); left: 12px; background: rgba(13,21,46,.75); color: #fff; padding: 6px 12px; border-radius: 99px; font-size: 13px; }
 
 /* Kumanda ve canlı önizleme */

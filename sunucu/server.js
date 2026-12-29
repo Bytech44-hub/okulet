@@ -298,12 +298,16 @@ function komutEki(b) {
     return { metin: m, sn: Math.min(900, Math.max(5, Math.round(Number(b.sn) || 60))), ses: b.ses !== false, etiket: m.slice(0, 80) };
   }
   if (b.komut !== 'goster') return {};
-  const url = String(b.url || '').trim();
+  const dk = Math.min(180, Math.max(1, Math.round(Number(b.dk) || 10)));
+  return { url: baglantiDenetle(b.url).href, dk, tam_ekran: b.tam_ekran !== false };
+}
+
+function baglantiDenetle(deger) {
+  const url = String(deger || '').trim();
   let u;
   try { u = new URL(url); } catch { hata(400, 'Geçerli bir bağlantı girin (https:// ile başlayan).'); }
   if (!['http:', 'https:'].includes(u.protocol) || url.length > 2000) hata(400, 'Yalnızca http/https bağlantıları gösterilebilir.');
-  const dk = Math.min(180, Math.max(1, Math.round(Number(b.dk) || 10)));
-  return { url: u.href, dk, tam_ekran: b.tam_ekran !== false };
+  return u;
 }
 
 /** Komutu tahtaya iletir ve tahtanın yanıtını en çok 8 sn bekler. */
@@ -768,8 +772,8 @@ yol('GET', '/api/sahne/durum', async ({ query }) => {
   const { t, s } = sahneToken(query);
   s.sonGorulme = simdi();
   await bekleYa(s.dinle, () => String(s.seq) !== String(query.seq), 20_000);
+  if (!sahneAnahtar.has(String(query.a))) hata(401, 'Bu ekranın süresi doldu.'); // kapatılan sahne yeniden "açık" sayılmasın
   s.sonGorulme = simdi();
-  if (!sahneAnahtar.has(String(query.a))) hata(401, 'Bu ekranın süresi doldu.');
   return { ...sahneOzet(s), tahta: t.ad, sinif: t.sinif, okul: ayarAl('okul_adi', 'Okulum'), sunucu_zamani: simdi(),
     ogrenci_sayisi: db.prepare('SELECT COUNT(*) n FROM ogrenciler WHERE sinif = ?').get(t.sinif).n };
 });
@@ -1100,6 +1104,24 @@ yol('GET', '/api/tahta/sunum/:id', ({ req, params }) => {
   return { $ham: s.veri, $tur: 'application/octet-stream' };
 });
 
+// ---- telefonda okutulan karekodun bağlantısını tahtada açma ----
+yol('POST', '/api/baglanti/:id', async ({ req, params, b }) => {
+  const { o, ogr } = ogretmenAl(req);
+  const { t } = tahtaIzni(params.id, ogr);
+  sinirla('baglanti:' + ogr.id, 30, 60_000);
+  const u = baglantiDenetle(b.url);
+  // davet ve kilit karekodları sınıfın önünde açılmasın
+  if (u.host === req.headers.host) hata(400, 'Bu karekod Tahta Anahtarı\'na ait, tahtada açılamaz.');
+  const r = await komutIlet(t, 'goster', ogr, 'uygulama', kisiAdi(o, ogr), { url: u.href, dk: 0, tam_ekran: false, etiket: 'karekod: ' + (u.host + u.pathname).slice(0, 120) });
+  if (r.ok) { // sınıf araçları ekranı açıksa ajan onu kapattı
+    const s = sahneAl(t.id);
+    if (s.token) sahneAnahtar.delete(s.token);
+    s.token = null; s.sonGorulme = 0;
+    sahneDegisti(s);
+  }
+  return { ok: r.ok, mesaj: r.mesaj };
+});
+
 // ---- kumanda: tuşlar, ses, dokunma ----
 const KUMANDA_TUS = ['sonraki', 'onceki', 'bas', 'son', 'siyah', 'ses_art', 'ses_azalt', 'sessiz'];
 yol('POST', '/api/kumanda/:id', async ({ req, params, b }) => {
@@ -1126,9 +1148,10 @@ yol('GET', '/api/onizleme/:id', async ({ req, query, params }) => {
   const { ogr } = ogretmenAl(req);
   const { t } = tahtaIzni(params.id, ogr);
   const p = onizlemeAl(t.id);
+  if (p.bitis < simdi()) p.kare = null; // önceki izlemeden kalan eski görüntü gösterilmesin
   if (p.bitis < simdi() + 15_000) { // tahtaya "izleniyor" de; telefon izlemeyi bırakınca 40 sn içinde durur
     p.bitis = simdi() + 40_000;
-    komutGonder(t.id, { id: rastgele(8), komut: 'onizleme', sn: 40 });
+    komutGonder(t.id, { id: rastgele(8), komut: 'onizleme', sn: 40, yenile: !p.kare });
   }
   await bekleYa(p.dinle, () => p.kare && String(p.seq) !== String(query.seq), 8_000);
   if (!p.kare || String(p.seq) === String(query.seq)) return { yok: true };

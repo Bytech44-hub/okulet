@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 import zlib
 
-SURUM = '0.4.0'
+SURUM = '0.4.1'
 DIZIN = os.environ.get('TAHTA_DIZIN') or os.path.join(os.path.expanduser('~'), '.config', 'tahta-anahtari')
 AYAR_DOSYASI = os.path.join(DIZIN, 'ayar.json')
 VERI_DOSYASI = os.path.join(DIZIN, 'veri.json')
@@ -127,9 +127,15 @@ def png_yaz(g, y, satirlar, seviye=6):
     return b'\x89PNG\r\n\x1a\n' + parca(b'IHDR', ihdr) + parca(b'IDAT', zlib.compress(ham, seviye)) + parca(b'IEND', b'')
 
 
-def xlib_yakala(adim=1, seviye=6):
+ONIZLEME_EN = 640             # önizleme görüntüsünün en büyük genişliği (piksel)
+ONIZLEME_ARA = 3.0            # iki önizleme karesi arasındaki en kısa süre (sn)
+ONIZLEME_HIZ = 40_000         # ortalama en çok bayt/sn; büyük kareler daha seyrek gönderilir
+RENK_AZALT = bytes(b & 0xf0 for b in range(256))
+
+
+def xlib_yakala(en=None, seviye=6):
     """X11 kök penceresinin görüntüsünü ctypes ile alır (ek program gerektirmez).
-    adim > 1 ise her adim'inci piksel alınır (önizleme için küçültülmüş görüntü)."""
+    en verilirse görüntü en çok o genişliğe küçültülür ve renkleri azaltılır (önizleme için)."""
     import ctypes
     import ctypes.util
     x = ctypes.cdll.LoadLibrary(ctypes.util.find_library('X11') or 'libX11.so.6')
@@ -166,12 +172,13 @@ def xlib_yakala(adim=1, seviye=6):
             ham = ctypes.string_at(i.data, i.bytes_per_line * y)
             bgr = i.red_mask == 0xff0000
             satirlar = []
+            adim = max(1, -(-g // en)) if en else 1
             g2, a4 = len(range(0, g, adim)), 4 * adim
             for s in range(0, y, adim):
                 r = ham[s * i.bytes_per_line: s * i.bytes_per_line + g * 4]
                 out = bytearray(g2 * 3)
                 out[0::3], out[1::3], out[2::3] = (r[2::a4], r[1::a4], r[0::a4]) if bgr else (r[0::a4], r[1::a4], r[2::a4])
-                satirlar.append(out)
+                satirlar.append(out.translate(RENK_AZALT) if en else out)
         finally:
             x.XFree(im.contents.data)
             x.XFree(im)
@@ -190,7 +197,7 @@ def ekran_yakala(onizleme=False):
     if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
         try:
             if onizleme:
-                return xlib_yakala(adim=2, seviye=1)
+                return xlib_yakala(en=ONIZLEME_EN)
             return xlib_yakala()
         except Exception as e:  # noqa: BLE001
             hatalar.append(f'xlib: {e}')
@@ -574,6 +581,8 @@ class Ajan:
         self.girdi = Girdi()
         self.onizleme_bitis = 0
         self.onizleme_calisiyor = False
+        self.onizleme_uyan = threading.Event()
+        self.onizleme_yenile = False
         self.girilen = ''
         self.hatali = []
         self.tus_kilidi = 0
@@ -997,6 +1006,9 @@ class Ajan:
                 pass
             elif k.get('komut') == 'onizleme':
                 self.onizleme_bitis = time.time() + min(120, int(k.get('sn') or 40))
+                if k.get('yenile'):  # sunucuda görüntü yok: ekran değişmemiş olsa da gönder
+                    self.onizleme_yenile = True
+                    self.onizleme_uyan.set()
                 if not self.onizleme_calisiyor:
                     self.onizleme_calisiyor = True
                     threading.Thread(target=self._onizleme_dongu, daemon=True).start()
@@ -1010,29 +1022,42 @@ class Ajan:
                     self.ag.olay_ekle('kumanda çalışmadı', k['tus'], k.get('ogretmen_id'), 'XTest / xdotool bulunamadı')
         except Exception as e:  # noqa: BLE001
             self.ag.olay_ekle('kumanda hatası', '', None, str(e)[:180])
+        if k.get('komut') == 'kumanda':
+            self.onizleme_uyan.set()
         if k.get('id'):
             self.islenen.append(str(k['id']))
         self.ag.gonder.set()
 
+    def _onizleme_bekle(self, sn):
+        if self.onizleme_uyan.wait(sn):  # kumandaya basıldı: sonucu hemen göster
+            time.sleep(0.7)
+
     def _onizleme_dongu(self):
-        hata_sayisi = 0
+        hata_sayisi, son = 0, None
         try:
             while time.time() < self.onizleme_bitis and self.durum == 'acik':
-                bas = time.time()
+                bekle = ONIZLEME_ARA
+                self.onizleme_uyan.clear()
+                if self.onizleme_yenile:
+                    self.onizleme_yenile, son = False, None
                 try:
                     veri = ekran_yakala(onizleme=True)
+                    if veri == son:  # ekran değişmedi: veri harcama
+                        self._onizleme_bekle(bekle)
+                        continue
                     r = ham_gonder(self.ayar['sunucu'], '/api/tahta/onizleme', veri, self.ayar['token'],
                                    'image/png' if veri[:4] == b'\x89PNG' else 'image/jpeg', zaman_asimi=20)
                     if r.get('devam') is False:
                         break
-                    hata_sayisi = 0
+                    hata_sayisi, son = 0, veri
+                    bekle = min(20.0, max(bekle, len(veri) / ONIZLEME_HIZ))
                 except Exception as e:  # noqa: BLE001
                     hata_sayisi += 1
                     if hata_sayisi == 3:
                         self.ag.olay_ekle('önizleme alınamadı', '', None, str(e)[:180])
                     if hata_sayisi >= 5:
                         break
-                time.sleep(max(0.3, 1.0 - (time.time() - bas)))
+                self._onizleme_bekle(bekle)
         finally:
             self.onizleme_calisiyor = False
 
