@@ -142,6 +142,12 @@ CREATE TABLE IF NOT EXISTS push_abone(
   dk INTEGER NOT NULL DEFAULT 5,  -- dersten kaç dakika önce hatırlatılır
   olusturma INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kisayollar(  -- öğretmenin tek dokunuşla tahtada açtığı adresler
+  id INTEGER PRIMARY KEY,
+  ad TEXT NOT NULL,
+  url TEXT UNIQUE NOT NULL,
+  olusturma INTEGER NOT NULL
+);
 `);
 
 // Eski yerel veritabanları için eksik kolonları ekle

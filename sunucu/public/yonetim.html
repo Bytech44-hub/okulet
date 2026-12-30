@@ -254,6 +254,17 @@ function degisiklik() {
     </tbody></table></div>`;
 }
 
+function kisayollar() {
+  return `<div class="kart"><h3>Faydalı kısayollar</h3>
+    <div class="soluk" style="margin-bottom:10px">Eklediğiniz adresler öğretmenin telefonunda sınıf sayfasında görünür. Öğretmen dokununca adres, kendi açtığı tahtada açılır.</div>
+    <form class="satir" id="kisForm"><input id="kisAd" placeholder="Ad (örn. EBA)" maxlength="40" required>
+      <input id="kisUrl" placeholder="Adres (örn. www.eba.gov.tr)" inputmode="url" autocapitalize="off" maxlength="2000" required style="min-width:320px"><button class="dugme turuncu">Ekle</button></form></div>
+    <div class="kart"><table><thead><tr><th>Ad</th><th>Adres</th><th></th></tr></thead><tbody>
+    ${S.veri.kisayollar.map(x => `<tr><td><b>${k(x.ad)}</b></td><td style="word-break:break-all"><a href="${k(x.url)}" target="_blank" rel="noopener noreferrer">${k(x.url)}</a></td>
+      <td class="islem"><button class="dugme kucuk tehlike" data-kissil="${x.id}">Sil</button></td></tr>`).join('') || '<tr><td colspan="3" class="soluk">Henüz kısayol yok.</td></tr>'}
+    </tbody></table></div>`;
+}
+
 function gunluk() {
   return `<div class="kart"><h3>Son 200 olay</h3><table><thead><tr><th>Zaman</th><th>Tahta</th><th>Kim</th><th>Olay</th><th>Yöntem</th><th>Ayrıntı</th></tr></thead><tbody>
     ${S.veri.gunluk.map(g => `<tr><td class="soluk">${zaman(g.zaman)}</td><td>${k(g.tahta || '')}</td><td>${k(g.ogretmen || (g.yontem === 'yönetici' ? 'Yönetici' : ''))}</td><td><b>${k(g.olay)}</b></td><td class="soluk">${k(g.yontem)}</td><td class="soluk">${k(g.ayrinti)}</td></tr>`).join('') || '<tr><td colspan="6" class="soluk">Kayıt yok.</td></tr>'}
@@ -277,13 +288,13 @@ function ciz() {
   if (!S.girisli) return kok.innerHTML = girisEkrani();
   if (!S.veri) return kok.innerHTML = '';
   const acikAriza = S.veri.arizalar.filter(a => a.durum === 'acik').length;
-  const sekmeler = [['tahtalar','Tahtalar'],['ogretmenler','Öğretmenler'],['program','Ders programı'],['degisiklik','Ders değişikliği'],['yoklama','Yoklama'],['arizalar','Arızalar' + (acikAriza ? `<span class="sayi">${acikAriza}</span>` : '')],['gunluk','Günlük'],['ayarlar','Ayarlar']];
+  const sekmeler = [['tahtalar','Tahtalar'],['ogretmenler','Öğretmenler'],['program','Ders programı'],['degisiklik','Ders değişikliği'],['yoklama','Yoklama'],['arizalar','Arızalar' + (acikAriza ? `<span class="sayi">${acikAriza}</span>` : '')],['kisayollar','Kısayollar'],['gunluk','Günlük'],['ayarlar','Ayarlar']];
   const odak = document.activeElement?.id;
-  if (odak && ['tahtaAd','tahtaSinif','ogrAd','ogrBrans','okulAdi','ortakAd','ogrMetin','degOgr','degNot','kapanis','karartma'].includes(odak) && document.activeElement.value) return; // yazarken yenileme
+  if (odak && ['tahtaAd','tahtaSinif','ogrAd','ogrBrans','okulAdi','ortakAd','ogrMetin','degOgr','degNot','kapanis','karartma','kisAd','kisUrl'].includes(odak) && document.activeElement.value) return; // yazarken yenileme
   kok.innerHTML = `<header><img src="/ikon.svg" alt=""><div><div class="ad">${k(S.veri.okul)}</div><div class="alt">Tahta Anahtarı · Yönetim</div></div>
     <div class="sag"><button class="dugme ikincil kucuk" data-eylem="cikis">Çıkış</button></div></header>
     <nav>${sekmeler.map(([a,b]) => `<button data-sekme="${a}" class="${S.sekme===a?'secili':''}">${b}</button>`).join('')}</nav>
-    <main>${({ tahtalar, ogretmenler, program, degisiklik, yoklama, arizalar, gunluk, ayarlar })[S.sekme]()}</main>`;
+    <main>${({ tahtalar, ogretmenler, program, degisiklik, yoklama, arizalar, kisayollar, gunluk, ayarlar })[S.sekme]()}</main>`;
   if (odak && $('#' + odak)) $('#' + odak).focus();
 }
 
@@ -484,6 +495,7 @@ document.addEventListener('submit', async e => {
     if (e.target.id === 'enerjiForm') { await api('/api/yonetim/enerji', { kapanis: $('#kapanis').value, karartma_dk: Number($('#karartma').value), usb_engel: $('#usbEngel').checked }); document.activeElement?.blur(); bildir('Kaydedildi. Tahtalar birkaç saniye içinde yeni ayarı alır.'); }
     if (e.target.id === 'ogrListeForm') { const r = await api('/api/yonetim/ogrenciler', { sinif: $('#ogrSinif').value, metin: $('#ogrMetin').value }); $('#ogrMetin').value = ''; bildir(`${r.sayi} öğrenci kaydedildi.`); }
     if (e.target.id === 'degForm') { const r = await api('/api/yonetim/degisiklik', { tarih: $('#degTarih').value, sinif: $('#degSinif').value, ders_no: Number($('#degDers').value), ogretmen_ad: $('#degOgr').value, aciklama: $('#degNot').value }); $('#degOgr').value = ''; $('#degNot').value = ''; bildir(`Kaydedildi${r.eski_ad ? ` (${r.eski_ad} yerine)` : ''}.`); }
+    if (e.target.id === 'kisForm') { await api('/api/yonetim/kisayol', { ad: $('#kisAd').value, url: $('#kisUrl').value }); $('#kisAd').value = ''; $('#kisUrl').value = ''; bildir('Kısayol eklendi.'); }
     if (e.target.id === 'ayarForm') { await api('/api/yonetim/ayar', { okul_adi: $('#okulAdi').value }); $('#okulAdi').blur(); bildir('Kaydedildi.'); }
     yukle();
   } catch (err) { bildir(err.message, true); }
@@ -498,6 +510,7 @@ document.addEventListener('click', async e => {
     if (d.arizacoz) { await api(`/api/yonetim/ariza/${d.arizacoz}/coz`, {}); return yukle(); }
     if (d.arizasil) { if (!confirm('Bildirim silinsin mi?')) return; await api(`/api/yonetim/ariza/${d.arizasil}`, undefined, 'DELETE'); return yukle(); }
     if (d.degsil) { await api(`/api/yonetim/degisiklik/${d.degsil}`, undefined, 'DELETE'); return yukle(); }
+    if (d.kissil) { if (!confirm('Kısayol silinsin mi?')) return; await api(`/api/yonetim/kisayol/${d.kissil}`, undefined, 'DELETE'); return yukle(); }
     if (d.eylem === 'listeGoster') {
       const sinif = $('#ogrSinif').value; if (!sinif) return bildir('Sınıf seçin.', true);
       const r = await api('/api/yonetim/ogrenciler?sinif=' + encodeURIComponent(sinif));

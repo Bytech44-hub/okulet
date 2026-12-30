@@ -91,7 +91,7 @@ const cevrimici = c => simdi() - c.sonGorulme < CEVRIMICI_MS;
 
 function tahtaBilgi(t) {
   const c = cAl(t.id), on = cevrimici(c);
-  return { id: t.id, ad: t.ad, sinif: t.sinif, kurulu: !!t.kurulu, cevrimici: on, durum: on ? c.durum : 'cevrimdisi', kilit_zamani: on ? c.kilitZamani : null, son_gorulme: c.sonGorulme || null, surum: c.surum };
+  return { id: t.id, ad: t.ad, sinif: t.sinif, kurulu: !!t.kurulu, cevrimici: on, durum: on ? c.durum : 'cevrimdisi', kilit_zamani: on ? c.kilitZamani : null, son_gorulme: c.sonGorulme || null, surum: c.surum, acan_id: on ? c.acanId : null };
 }
 
 function komutGonder(id, komut) {
@@ -334,6 +334,9 @@ yol('POST', '/api/komut', async ({ req, b }) => {
   if (b.komut !== 'kilitle' && !saatUygun(ogr)) hata(403, `Bu hesap tahtaları yalnızca ${saatMetni(ogr)} arasında açabilir.`);
   let yontem = 'uygulama';
   if (b.komut === 'ac') {
+    // açık tahtayı "yeniden açmak" araç yetkisini sessizce devralırdı; önce kilitlenmesi gerekir
+    const c = cAl(t.id);
+    if (cevrimici(c) && c.durum === 'acik' && c.acanId && c.acanId !== ogr.id) hata(409, 'Bu tahtayı başka bir öğretmen açtı. Kullanmak için önce kilitleyin, sonra kendiniz açın.');
     const anahtarlar = db.prepare('SELECT * FROM anahtarlar WHERE oturum_id = ?').all(o.id);
     if (anahtarlar.length) {
       if (!b.dogrulama) hata(403, 'BIYOMETRIK_GEREKLI');
@@ -444,6 +447,7 @@ yol('GET', '/api/yonetim/ozet', ({ req }) => {
     ogretmenler, tahtalar, gunluk, zil: zilListesi(),
     enerji: enerjiAyar(),
     arizalar: arizaListesi(),
+    kisayollar: kisayolListesi(),
     degisiklikler: db.prepare('SELECT * FROM degisiklik WHERE tarih >= ? ORDER BY tarih, sinif, ders_no').all(trZaman().tarih),
     ogrenci_sayilari: Object.fromEntries(db.prepare('SELECT sinif, COUNT(*) n FROM ogrenciler GROUP BY sinif').all().map(r => [r.sinif, r.n])),
     bugun: trZaman().tarih,
@@ -725,9 +729,9 @@ yol('POST', '/api/ekran/:id', async ({ req, params, b }) => {
   const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(params.id));
   if (!t) hata(404, 'Tahta bulunamadı.');
   const s = sahneAl(t.id), c = cAl(t.id);
+  // kilitli ya da çevrimdışı tahtada kalan araç ekranı kapatılabilsin; diğer her işlem izin ister
+  if (b.islem !== 'kapat' || (cevrimici(c) && c.durum === 'acik')) tahtaIzni(t.id, ogr);
   if (b.islem === 'ac' || b.islem === 'kamera') {
-    if (!cevrimici(c)) hata(409, 'Tahta çevrimdışı.');
-    if (c.durum !== 'acik') hata(409, 'Önce tahtayı açın.');
     s.mod = b.islem === 'kamera' ? 'kamera' : 'araclar';
     if (b.islem === 'kamera') { s.kare = null; s.kareSeq = 0; }
     sahneDegisti(s);
@@ -751,7 +755,8 @@ yol('POST', '/api/ekran/:id', async ({ req, params, b }) => {
 });
 
 yol('POST', '/api/ekran/:id/kare', ({ req, params, b }) => {
-  ogretmenAl(req);
+  const { ogr } = ogretmenAl(req);
+  tahtaIzni(params.id, ogr);
   const s = sahneler.get(Number(params.id));
   if (!s || !sahneAcik(s)) hata(409, 'Kamera görüntüsü tahtada açık değil.');
   if (!Buffer.isBuffer(b) || b[0] !== 0xff || b[1] !== 0xd8) hata(400, 'Geçersiz görüntü.');
@@ -817,8 +822,7 @@ yol('POST', '/api/tahta/goruntu', ({ req, query, b }) => {
 
 yol('POST', '/api/ekran/:id/goruntu', async ({ req, params }) => {
   const { o, ogr } = ogretmenAl(req);
-  const t = db.prepare('SELECT * FROM tahtalar WHERE id = ?').get(Number(params.id));
-  if (!t) hata(404, 'Tahta bulunamadı.');
+  const { t } = tahtaIzni(params.id, ogr);
   const r = await komutIlet(t, 'ekran_goruntusu', ogr, 'uygulama', kisiAdi(o, ogr), { ogretmen_id: ogr.id });
   if (!r.ok) return r;
   const g = goruntuGelen.get(r.komut_id) || await new Promise(coz => {
@@ -853,7 +857,8 @@ yol('GET', '/api/sinif/:id', ({ req, params }) => {
     ogrenciler: db.prepare('SELECT id, no, ad FROM ogrenciler WHERE sinif = ? ORDER BY no IS NULL, no, ad').all(t.sinif),
     zil, ders_no: simdiki?.ders_no ?? null, yoklamalar,
     goruntuler: goruntuler.filter(g => g.tahta_id === t.id && g.ogretmen_id === ogr.id).map(g => ({ id: g.id, zaman: g.zaman })),
-    sahne: sahneOzet(sahneAl(t.id))
+    sahne: sahneOzet(sahneAl(t.id)),
+    kisayollar: kisayolListesi()
   };
 });
 
@@ -1068,7 +1073,8 @@ function tahtaIzni(id, ogr) {
   const c = cAl(t.id);
   if (!cevrimici(c)) hata(409, 'Tahta çevrimdışı.');
   if (c.durum !== 'acik') hata(409, 'Önce tahtayı açın.');
-  if (c.acanId && c.acanId !== ogr.id && !ogr.bilisim) hata(403, 'Bu tahtayı başka bir öğretmen açtı. Sunum, kumanda ve önizleme yalnızca tahtayı açan öğretmende çalışır.');
+  // acanId boşsa tahtayı yönetici açmıştır: o durumda da öğretmen kendisi açmış sayılmaz
+  if (c.acanId !== ogr.id && !ogr.bilisim) hata(403, 'Bu tahtayı siz açmadınız. Tahta araçları yalnızca tahtayı açan öğretmende çalışır.');
   return { t, c };
 }
 
@@ -1104,15 +1110,39 @@ yol('GET', '/api/tahta/sunum/:id', ({ req, params }) => {
   return { $ham: s.veri, $tur: 'application/octet-stream' };
 });
 
-// ---- telefonda okutulan karekodun bağlantısını tahtada açma ----
+// ---- faydalı kısayollar: panelden eklenen adresler ----
+function kisayolListesi() {
+  return db.prepare('SELECT id, ad, url FROM kisayollar').all().sort((a, b) => a.ad.localeCompare(b.ad, 'tr'));
+}
+
+yol('POST', '/api/yonetim/kisayol', ({ req, b }) => {
+  yonetici(req);
+  const ad = metin(b.ad, 40), ham = metin(b.url, 2001);
+  if (!ad) hata(400, 'Kısayol adı boş olamaz.');
+  const u = baglantiDenetle(/^[a-z][a-z0-9+.-]*:\/\//i.test(ham) ? ham : 'https://' + ham); // "eba.gov.tr" yazılabilsin
+  if (u.host === req.headers.host) hata(400, 'Tahta Anahtarı\'nın kendi adresi kısayol olamaz.');
+  if (db.prepare('SELECT 1 FROM kisayollar WHERE url = ?').get(u.href)) hata(409, 'Bu adres zaten ekli.');
+  db.prepare('INSERT INTO kisayollar(ad, url, olusturma) VALUES(?,?,?)').run(ad, u.href, simdi());
+  return { ok: true };
+});
+
+yol('DELETE', '/api/yonetim/kisayol/:id', ({ req, params }) => {
+  yonetici(req);
+  db.prepare('DELETE FROM kisayollar WHERE id = ?').run(Number(params.id));
+  return { ok: true };
+});
+
+// ---- telefonda okutulan karekodun ya da seçilen kısayolun bağlantısını tahtada açma ----
 yol('POST', '/api/baglanti/:id', async ({ req, params, b }) => {
   const { o, ogr } = ogretmenAl(req);
   const { t } = tahtaIzni(params.id, ogr);
   sinirla('baglanti:' + ogr.id, 30, 60_000);
-  const u = baglantiDenetle(b.url);
+  const kisayol = b.kisayol_id ? db.prepare('SELECT * FROM kisayollar WHERE id = ?').get(Number(b.kisayol_id)) : null;
+  if (b.kisayol_id && !kisayol) hata(404, 'Bu kısayol kaldırılmış.');
+  const u = baglantiDenetle(kisayol ? kisayol.url : b.url);
   // davet ve kilit karekodları sınıfın önünde açılmasın
   if (u.host === req.headers.host) hata(400, 'Bu karekod Tahta Anahtarı\'na ait, tahtada açılamaz.');
-  const r = await komutIlet(t, 'goster', ogr, 'uygulama', kisiAdi(o, ogr), { url: u.href, dk: 0, tam_ekran: false, etiket: 'karekod: ' + (u.host + u.pathname).slice(0, 120) });
+  const r = await komutIlet(t, 'goster', ogr, 'uygulama', kisiAdi(o, ogr), { url: u.href, dk: 0, tam_ekran: false, etiket: kisayol ? 'kısayol: ' + kisayol.ad : 'karekod: ' + (u.host + u.pathname).slice(0, 120) });
   if (r.ok) { // sınıf araçları ekranı açıksa ajan onu kapattı
     const s = sahneAl(t.id);
     if (s.token) sahneAnahtar.delete(s.token);

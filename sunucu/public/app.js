@@ -421,11 +421,14 @@ function sinifSayfasi() {
     <div class="dugmeler">${tahtaDugmeleri(t, true)}</div></div>`;
   if (!d) return ust + '<div class="bos"><span class="donen" style="display:inline-block"></span></div></div>';
   const acik = t?.durum === 'acik', sahne = d.sahne || {};
+  // araçlar yalnızca tahtayı açan öğretmende (ya da bilişim sorumlusunda); asıl denetim sunucuda
+  const yetkili = acik && (t.acan_id === S.ben.ogretmen.id || S.ben.bilisim);
+  const uyari = `<div class="alt" style="margin-top:8px;color:var(--sari)">${acik ? 'Bu tahtayı siz açmadınız. Araçlar yalnızca tahtayı açan öğretmende çalışır.' : 'Önce tahtayı açın.'}</div>`;
   const mesgul = k => S.mesgul.has('ekran:' + k);
 
   const araclar = `<div class="kart"><h3>Sınıf araçları</h3>
     <div class="alt">Geri sayım ve rastgele öğrenci tahtada tam ekran açılır.</div>
-    ${!acik ? '<div class="alt" style="margin-top:8px;color:var(--sari)">Önce tahtayı açın.</div>'
+    ${!yetkili ? uyari
       : !sahne.acik ? `<div class="dugmeler"><button class="dugme turuncu kucuk" data-ekran="ac" ${mesgul('ac') ? 'disabled' : ''}>${mesgul('ac') ? '<span class="donen"></span>' : 'Araçları tahtada aç'}</button></div>`
       : `<label class="k">Geri sayım</label><div class="cipler">${[1, 3, 5, 10, 15, 20].map(dk => `<button data-ekran="sayac" data-dk="${dk}">${dk} dk</button>`).join('')}<button data-ekran="sayac_dur">Durdur</button></div>
         <label class="k">Rastgele öğrenci</label>
@@ -435,26 +438,32 @@ function sinifSayfasi() {
 
   const sunum = `<div class="kart"><h3>Sunum ve kumanda</h3>
     <div class="alt">PDF, PowerPoint, Word ya da video dosyasını telefondan tahtaya gönderin. Slaytları telefondan değiştirin, tahta ekranını canlı izleyin.</div>
-    ${!acik ? '<div class="alt" style="margin-top:8px;color:var(--sari)">Önce tahtayı açın.</div>'
+    ${!yetkili ? uyari
       : `<div class="dugmeler"><button class="dugme turuncu kucuk" data-eylem="sunumSec" ${S.yukleme ? 'disabled' : ''}>${S.yukleme ? `Gönderiliyor %${S.yukleme.yuzde}` : 'Dosya gönder'}</button>
         <button class="dugme kucuk" data-eylem="kumanda">Kumanda</button></div>
         <input type="file" id="sunumDosya" accept="${SUNUM_KABUL}" hidden>`}</div>`;
 
   const kamera = `<div class="kart"><h3>Doküman kamerası</h3>
     <div class="alt">Telefon kamerasını deftere ya da kitaba tutun, görüntü tahtada canlı görünür.</div>
-    <div class="dugmeler"><button class="dugme kucuk" data-eylem="dokKamera" ${acik ? '' : 'disabled'}>Kamerayı başlat</button></div></div>`;
+    ${!yetkili ? uyari : '<div class="dugmeler"><button class="dugme kucuk" data-eylem="dokKamera">Kamerayı başlat</button></div>'}</div>`;
 
   const karekod = `<div class="kart"><h3>Karekodu tahtada aç</h3>
     <div class="alt">Kitaptaki ya da kâğıttaki karekodu telefonla okutun, bağlantısı tahtada açılsın.</div>
-    ${!acik ? '<div class="alt" style="margin-top:8px;color:var(--sari)">Önce tahtayı açın.</div>'
+    ${!yetkili ? uyari
       : `<div class="dugmeler"><button class="dugme turuncu kucuk" data-eylem="qrTara">Karekod okut</button>
         <button class="dugme kucuk" data-eylem="qrFotoSec">Fotoğraftan oku</button></div>
         <input type="file" id="qrFoto" accept="image/*" hidden>`}</div>`;
 
+  const kis = d.kisayollar || [];
+  const kisayollar = !kis.length ? '' : `<div class="kart"><h3>Faydalı kısayollar</h3>
+    <div class="alt">Dokunduğunuz adres tahtada açılır.</div>
+    ${!yetkili ? uyari : `<div class="cipler">${kis.map(x => `<button data-kisayol="${x.id}" ${S.mesgul.has('kisayol') ? 'disabled' : ''}>${kacis(x.ad)}</button>`).join('')}</div>`}</div>`;
+
   const resimler = d.goruntuler || [];
   const ekran = `<div class="kart"><h3>Tahta ekranı ve notlar</h3>
     <div class="alt">Tahtadaki yazı ve çizimleri kaydedin, PDF olarak öğrencilerle paylaşın. Görüntüler 24 saat saklanır.</div>
-    <div class="dugmeler"><button class="dugme kucuk" data-eylem="ekranKaydet" ${t?.cevrimici && !mesgul('goruntu') ? '' : 'disabled'}>${mesgul('goruntu') ? '<span class="donen"></span>' : 'Ekranı kaydet'}</button>
+    ${yetkili ? '' : uyari}
+    <div class="dugmeler"><button class="dugme kucuk" data-eylem="ekranKaydet" ${yetkili && !mesgul('goruntu') ? '' : 'disabled'}>${mesgul('goruntu') ? '<span class="donen"></span>' : 'Ekranı kaydet'}</button>
       ${resimler.length ? `<button class="dugme turuncu kucuk" data-eylem="pdf" ${mesgul('pdf') ? 'disabled' : ''}>${mesgul('pdf') ? '<span class="donen"></span>' : `PDF paylaş (${resimler.length})`}</button>` : ''}</div>
     ${resimler.length ? `<div class="resimler">${resimler.map(g => `<img data-resim="${g.id}" src="${resimOnbellek.get(g.id) || ''}" alt="${saatYaz(g.zaman)}">`).join('')}</div>` : ''}</div>`;
 
@@ -473,7 +482,19 @@ function sinifSayfasi() {
     <textarea class="giris-alani" id="arizaNot" maxlength="500" placeholder="Kısa açıklama (isteğe bağlı)" style="margin-top:8px">${kacis(S.arizaNot || '')}</textarea>
     <div class="dugmeler"><button class="dugme kucuk" data-eylem="arizaGonder">Bilişim sorumlusuna gönder</button></div></div>`;
 
-  return ust + sunum + araclar + karekod + kamera + ekran + yoklama + ariza + '</div>';
+  return ust + kisayollar + sunum + araclar + karekod + kamera + ekran + yoklama + ariza + '</div>';
+}
+
+async function kisayolAc(id) {
+  if (S.mesgul.has('kisayol')) return;
+  S.mesgul.add('kisayol'); ciz();
+  try {
+    const r = await api('/api/baglanti/' + S.sinifId, { kisayol_id: id });
+    if (!r.ok) throw new Error(r.mesaj || 'Tahta yanıt vermedi.');
+    bildir('Kısayol tahtada açılıyor.');
+  } catch (e) { bildir(e.message, true); }
+  finally { S.mesgul.delete('kisayol'); ciz(); }
+  if (S.sekme === 'sinif') sinifYenile();
 }
 
 async function ekranIslem(islem, ek = {}) {
@@ -513,7 +534,7 @@ async function dokKameraBaslat() {
       tuval.width = g; tuval.height = y; cz.drawImage(video, 0, 0, g, y);
       const blob = await new Promise(r => tuval.toBlob(r, 'image/jpeg', 0.6));
       try { await api(`/api/ekran/${S.sinifId}/kare`, blob); }
-      catch (e) { if (e.kod === 409) { bildir('Tahtadaki kamera ekranı kapandı.', true); break; } }
+      catch (e) { if (e.kod === 409 || e.kod === 403) { bildir(e.kod === 403 ? e.message : 'Tahtadaki kamera ekranı kapandı.', true); break; } }
     }
     await new Promise(r => setTimeout(r, Math.max(60, 350 - (performance.now() - bas))));
   }
@@ -933,6 +954,7 @@ document.addEventListener('click', async e => {
     const ne = el.dataset.ekran;
     return ekranIslem(ne, ne === 'sayac' ? { dk: Number(el.dataset.dk) } : {});
   }
+  if (el.dataset.kisayol) return kisayolAc(Number(el.dataset.kisayol));
   if (el.dataset.ogrenci) {
     const id = Number(el.dataset.ogrenci);
     S.yoklamaYok.has(id) ? S.yoklamaYok.delete(id) : S.yoklamaYok.add(id);
