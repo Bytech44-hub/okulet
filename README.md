@@ -27,6 +27,7 @@ Pardus kurulu akıllı tahtaları öğretmenin telefonundan açıp kilitleyen si
 - **Duyuru** (0.3): seçili tahtalarda, kilitliyken bile tam ekran duyuru ve zil sesi.
 - **Sınıf araçları** (0.3): telefondan ya da tahtaya dokunarak geri sayım, rastgele öğrenci seçici (herkes seçilmeden tekrar etmez). Tahtada tam ekran açılır.
 - **Karekodu tahtada açma**: öğretmen sınıf sayfasında karekodu okutur (ya da fotoğrafını seçer), adresi görüp onaylar, bağlantı tahtanın tarayıcısında açılır. Yalnızca tahta açıkken ve tahtayı açan öğretmende (ya da bilişim sorumlusunda) çalışır.
+- **Taşınabilir denetim penceresi** (0.4.2): tahta açıkken görünen "Kilitle" penceresi noktalı tutamaktan ya da yazıdan sürüklenir, bırakıldığı yerde kalır; bilgisayar yeniden başlayınca sağ alt köşeye döner.
 - **Faydalı kısayollar**: yönetim panelinde Kısayollar sekmesinden eklenen adresler öğretmenin sınıf sayfasında düğme olarak çıkar; dokununca kendi açtığı tahtanın tarayıcısında açılır.
 - **Doküman kamerası** (0.3): telefon kamerası deftere/kitaba tutulur, görüntü tahtada canlı görünür (yaklaşık 3 kare/sn).
 - **Tahta ekranını PDF olarak alma** (0.3): "Ekranı kaydet" (telefondan ya da tahtadaki düğmeden). Görüntüler sunucuda 24 saat bellekte durur; telefon bunları PDF yapıp paylaşır (WhatsApp vb.).

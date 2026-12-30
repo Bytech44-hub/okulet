@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 import zlib
 
-SURUM = '0.4.1'
+SURUM = '0.4.2'
 DIZIN = os.environ.get('TAHTA_DIZIN') or os.path.join(os.path.expanduser('~'), '.config', 'tahta-anahtari')
 AYAR_DOSYASI = os.path.join(DIZIN, 'ayar.json')
 VERI_DOSYASI = os.path.join(DIZIN, 'veri.json')
@@ -578,6 +578,8 @@ class Ajan:
         self.usb_cikarilan = set()
         self.yakalama_bitti = False
         self.mini_mesaj_bitis = 0
+        self.mini_yer = None      # öğretmenin sürüklediği konum; None ise sağ alt köşe
+        self.mini_tut = None      # sürüklerken parmağın pencere içindeki yeri
         self.girdi = Girdi()
         self.onizleme_bitis = 0
         self.onizleme_calisiyor = False
@@ -687,23 +689,49 @@ class Ajan:
         m.overrideredirect(True)
         m.attributes('-topmost', True)
         m.configure(bg=RENK['kart'])
-        ic = tk.Frame(m, bg=RENK['kart'])
-        ic.pack(padx=self.p(14), pady=self.p(10))
+        ic = tk.Frame(m, bg=RENK['kart'], padx=self.p(14), pady=self.p(10), cursor='fleur')
+        ic.pack()
+        # tutamak: pencere buradan, yazıdan ya da kenar boşluğundan sürüklenir (düğmeler sürüklemez)
+        tg, ty = self.p(26), self.p(40)
+        tutamak = tk.Canvas(ic, width=tg, height=ty, bg=RENK['kart'], highlightthickness=0, cursor='fleur')
+        nk = max(2, self.p(3))
+        for sx in (0.3, 0.7):
+            for sy in (0.2, 0.5, 0.8):
+                tutamak.create_oval(tg * sx - nk, ty * sy - nk, tg * sx + nk, ty * sy + nk, fill=RENK['soluk'], outline='')
+        tutamak.pack(side='left', padx=(0, self.p(10)))
         self.mini_yazi = tk.Label(ic, text='', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart'])
         self.mini_yazi.pack(side='left', padx=(0, self.p(12)))
-        tk.Button(ic, text='Kilitle', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['turuncu'], activebackground=RENK['turuncu'],
+        for w in (ic, tutamak, self.mini_yazi):
+            w.bind('<ButtonPress-1>', self._mini_tut)
+            w.bind('<B1-Motion>', self._mini_surukle)
+            w.bind('<ButtonRelease-1>', self._mini_birak)
+        tk.Button(ic, text='Kilitle', cursor='arrow', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['turuncu'], activebackground=RENK['turuncu'],
                   relief='flat', bd=0, padx=self.p(16), pady=self.p(6), command=lambda: self.kilitle('tahtadaki düğme')).pack(side='right')
-        tk.Button(ic, text='Ekranı kaydet', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'], activebackground=RENK['cizgi'],
+        tk.Button(ic, text='Ekranı kaydet', cursor='arrow', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'], activebackground=RENK['cizgi'],
                   relief='flat', bd=0, padx=self.p(16), pady=self.p(6),
                   command=lambda: self.ekran_kaydet(self.acan_id, None)).pack(side='right', padx=(0, self.p(10)))
-        self.gosterim_dugme = tk.Button(ic, text='Gösterimi kapat', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'],
+        self.gosterim_dugme = tk.Button(ic, text='Gösterimi kapat', cursor='arrow', font=self.f(17, True), fg=RENK['yazi'], bg=RENK['kart2'],
                                         activebackground=RENK['cizgi'], relief='flat', bd=0, padx=self.p(16), pady=self.p(6),
                                         command=self.gosterimi_kapat)
+
+    def _mini_tut(self, e):
+        self.mini_tut = (e.x_root - self.mini.winfo_x(), e.y_root - self.mini.winfo_y())
+
+    def _mini_surukle(self, e):
+        if self.mini_tut:
+            self.mini_yer = (e.x_root - self.mini_tut[0], e.y_root - self.mini_tut[1])
+            self._mini_konumla()
+
+    def _mini_birak(self, e):
+        self.mini_tut = None
 
     def _mini_konumla(self):
         self.mini.update_idletasks()
         g, y = self.mini.winfo_reqwidth(), self.mini.winfo_reqheight()
-        if self.pencere_modu:
+        if self.mini_yer:  # sürüklenen yerde kalır, ama düğmeler hiçbir zaman ekran dışına çıkmaz
+            x0 = max(0, min(self.mini_yer[0], self.mini.winfo_screenwidth() - g))
+            y0 = max(0, min(self.mini_yer[1], self.mini.winfo_screenheight() - y))
+        elif self.pencere_modu:
             x0, y0 = self.kok.winfo_rootx() + self.G - g - 20, self.kok.winfo_rooty() + self.Y - y - 20
         else:
             x0, y0 = self.G - g - self.p(24), self.Y - y - self.p(70)
@@ -1259,6 +1287,8 @@ class Ajan:
                 # tarayıcı kendiliğinden kapandı (öğretmen kapattı); xdg-open hemen biteceği için düğmeyi kaldırmıyoruz
                 if self.gosterim.args and self.gosterim.args[0] != 'xdg-open':
                     self.gosterimi_kapat()
+            if self.mini_yer and not self.mini_tut:
+                self._mini_konumla()  # yazı uzayınca kenardan taşmasın
             self.mini.lift()
 
     def calistir(self):
