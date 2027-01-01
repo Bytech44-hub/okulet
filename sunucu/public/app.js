@@ -145,10 +145,15 @@ async function komut(tahtaId, ne) {
 }
 
 // ---------- internetsiz kod ----------
-async function kodHesapla(gizliHex, tahtaId, nonce) {
-  const anahtar = new Uint8Array(gizliHex.match(/../g).map(h => parseInt(h, 16)));
+async function hmac(anahtar, yazi) {
   const key = await crypto.subtle.importKey('raw', anahtar, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const h = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${tahtaId}:${nonce}`)));
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(yazi)));
+}
+
+async function kodHesapla(gizliHex, tahtaId, nonce) {
+  const asil = new Uint8Array(gizliHex.match(/../g).map(h => parseInt(h, 16)));
+  // tahtalar yalnızca kendilerine özel türetilmiş anahtarı bilir (guvenlik.js: tahtaGizli)
+  const h = await hmac(await hmac(asil, `tahta:${tahtaId}`), `${tahtaId}:${nonce}`);
   const o = h[31] & 15;
   const n = (((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1_000_000;
   return String(n).padStart(6, '0');

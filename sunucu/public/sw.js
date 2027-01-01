@@ -1,5 +1,5 @@
 // Uygulama dosyalarını önbelleğe alır: internet yokken de açılır ve internetsiz kod çalışır.
-const ONBELLEK = 'tahta-anahtari-v4';
+const ONBELLEK = 'tahta-anahtari-v5';
 const DOSYALAR = ['/', '/app.js', '/stil.css', '/ikon.svg', '/manifest.webmanifest', '/lib/jsQR.js'];
 
 self.addEventListener('install', e => {

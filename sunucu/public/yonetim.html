@@ -339,7 +339,7 @@ function kisiler(id) {
     <div class="soluk" style="margin-top:8px">Ayrılan bir öğretmeni kaldırın; telefonundan tahta açamaz.</div>`);
   z.addEventListener('click', async e => {
     const b = e.target.closest('[data-oturumsil]'); if (!b) return;
-    if (!confirm('Bu kişinin telefonu kaldırılsın mı?')) return;
+    if (!confirm('Bu kişinin telefonu kaldırılsın mı? Hesabın eski davet bağlantısı da geçersiz olur; yeni katılacaklar için yeni bağlantı oluşturun.')) return;
     try { await api(`/api/yonetim/oturum/${b.dataset.oturumsil}`, undefined, 'DELETE'); b.closest('tr').remove(); bildir('Kaldırıldı.'); yukle(); } catch (err) { bildir(err.message, true); }
   });
 }

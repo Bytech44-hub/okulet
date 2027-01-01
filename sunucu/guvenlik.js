@@ -14,6 +14,14 @@ export function kodHesapla(gizliHex, tahtaId, nonce) {
   return String(n).padStart(6, '0');
 }
 
+/**
+ * Tahtaya özel anahtar. Tahtalara öğretmenin asıl anahtarı değil bu gönderilir: bir tahtadan
+ * okunan anahtarlar başka tahtada kod üretemez. Aynı türetme uygulamada (app.js) da var.
+ */
+export function tahtaGizli(gizliHex, tahtaId) {
+  return crypto.createHmac('sha256', Buffer.from(gizliHex, 'hex')).update(`tahta:${tahtaId}`).digest('hex');
+}
+
 // ---- WebAuthn ----
 const meydanlar = new Map(); // anahtar -> { c, son, tur }
 

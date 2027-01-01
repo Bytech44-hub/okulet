@@ -26,7 +26,9 @@ const ozet = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const HARFLER = 'ABCDEFGHJKLMNPRSTUVYZ23456789';
 const kisaKod = (n = 8) => Array.from(crypto.randomBytes(n), b => HARFLER[b % HARFLER.length]).join('');
 const metin = (v, max = 100) => String(v ?? '').trim().slice(0, max);
-const ipAl = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+// X-Forwarded-For'un ilk değerini istemci uydurabilir; Render'ın önündeki Cloudflare CF-Connecting-IP'yi kendisi yazar.
+// Yerelde arada vekil sunucu olmadığından başlıklara hiç bakılmaz.
+const ipAl = req => String((process.env.RENDER && (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'])) || req.socket.remoteAddress || '').split(',')[0].trim();
 const origin = req => `${String(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers.host}`;
 const rpId = req => String(req.headers.host || '').replace(/:\d+$/, '');
 
@@ -50,6 +52,8 @@ function sinirla(anahtar, max, pencere = 600_000) {
   if (d.length >= max) hata(429, 'Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar deneyin.');
   d.push(t); denemeler.set(anahtar, d);
 }
+
+const yeniGizli = () => crypto.randomBytes(20).toString('hex');
 
 function yoneticiSifresi() {
   if (process.env.YONETICI_SIFRESI) return process.env.YONETICI_SIFRESI.trim();
@@ -375,8 +379,9 @@ yol('GET', '/api/tahta/senkron', ({ req }) => {
     tahta: { id: t.id, ad: t.ad, sinif: t.sinif },
     zil: zilListesi(),
     program: db.prepare('SELECT gun, ders_no, ders, ogretmen_ad FROM program WHERE sinif = ? ORDER BY gun, ders_no').all(t.sinif),
-    ogretmenler: db.prepare('SELECT id, ad, gizli, saat_bas, saat_bit FROM ogretmenler').all(),
-    acil_gizli: ayarAl('acil_gizli'),
+    // asıl anahtarlar tahtaya hiç gönderilmez, yalnızca bu tahtada geçerli türevleri
+    ogretmenler: db.prepare('SELECT id, ad, gizli, saat_bas, saat_bit FROM ogretmenler').all().map(o => ({ ...o, gizli: gv.tahtaGizli(o.gizli, t.id) })),
+    acil_gizli: gv.tahtaGizli(ayarAl('acil_gizli'), t.id),
     veri_surumu: ayarAl('veri_surumu', '0'),
     ajan_surumu: ajanSurumu(),
     ayar: enerjiAyar(),
@@ -499,10 +504,15 @@ yol('DELETE', '/api/yonetim/oturum/:id', ({ req, params }) => {
   yonetici(req);
   const o = db.prepare("SELECT * FROM oturumlar WHERE id = ? AND tur = 'ogretmen'").get(Number(params.id));
   if (!o) hata(404, 'Cihaz bulunamadı.');
-  db.prepare('DELETE FROM anahtarlar WHERE oturum_id = ?').run(o.id);
-  db.prepare('DELETE FROM push_abone WHERE oturum_id = ?').run(o.id);
-  db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
-  gunlukYaz({ ogretmen_id: o.sahip_id, olay: 'cihaz kaldırıldı', yontem: 'yönetici', ayrinti: o.cihaz });
+  islem(() => {
+    db.prepare('DELETE FROM anahtarlar WHERE oturum_id = ?').run(o.id);
+    db.prepare('DELETE FROM push_abone WHERE oturum_id = ?').run(o.id);
+    db.prepare('DELETE FROM oturumlar WHERE id = ?').run(o.id);
+    // kaldırılan cihaz bildiği anahtarla kod üretemesin, eski davetle geri dönemesin
+    db.prepare('UPDATE ogretmenler SET gizli = ?, davet = NULL, davet_son = NULL WHERE id = ?').run(yeniGizli(), o.sahip_id);
+    gunlukYaz({ ogretmen_id: o.sahip_id, olay: 'cihaz kaldırıldı', yontem: 'yönetici', ayrinti: o.cihaz });
+  });
+  veriDegisti();
   return { ok: true };
 });
 
@@ -522,7 +532,7 @@ yol('POST', '/api/yonetim/ogretmen/:id/sifirla', ({ req, params }) => {
     aboneSil(id);
     db.prepare("DELETE FROM oturumlar WHERE tur = 'ogretmen' AND sahip_id = ?").run(id);
     db.prepare('DELETE FROM anahtarlar WHERE ogretmen_id = ?').run(id);
-    db.prepare('UPDATE ogretmenler SET gizli = ? WHERE id = ?').run(crypto.randomBytes(20).toString('hex'), id);
+    db.prepare('UPDATE ogretmenler SET gizli = ?, davet = NULL, davet_son = NULL WHERE id = ?').run(yeniGizli(), id);
     gunlukYaz({ ogretmen_id: id, olay: 'cihazları sıfırlandı', yontem: 'yönetici' });
   });
   veriDegisti();
@@ -621,7 +631,7 @@ yol('POST', '/api/yonetim/acil-kod', ({ req, b }) => {
   if (nonce.length !== 6) hata(400, 'Tahtadaki 6 haneli sayıyı girin.');
   if (!db.prepare('SELECT 1 FROM tahtalar WHERE id = ?').get(Number(b.tahta_id))) hata(404, 'Tahta bulunamadı.');
   gunlukYaz({ tahta_id: Number(b.tahta_id), olay: 'acil kod üretildi', yontem: 'yönetici' });
-  return { kod: gv.kodHesapla(ayarAl('acil_gizli'), Number(b.tahta_id), nonce) };
+  return { kod: gv.kodHesapla(gv.tahtaGizli(ayarAl('acil_gizli'), Number(b.tahta_id)), Number(b.tahta_id), nonce) };
 });
 
 const GUN_NO = { 'pazartesi': 1, 'salı': 2, 'çarşamba': 3, 'perşembe': 4, 'cuma': 5, 'cumartesi': 6, 'pazar': 7 };
@@ -764,7 +774,7 @@ yol('POST', '/api/ekran/:id/kare', ({ req, params, b }) => {
   if (s.mod !== 'kamera') { s.mod = 'kamera'; sahneDegisti(s); }
   uyandir(s.kareDinle);
   return { ok: true };
-}, { ham: 1_500_000 });
+}, { ham: 1_500_000, kimlik: ogretmenAl });
 
 function sahneToken(query) {
   const id = sahneAnahtar.get(String(query.a || ''));
@@ -818,7 +828,7 @@ yol('POST', '/api/tahta/goruntu', ({ req, query, b }) => {
   if (k) { const f = goruntuBekleyen.get(k); if (f) f(g); else { goruntuGelen.set(k, g); setTimeout(() => goruntuGelen.delete(k), 60_000); } }
   gunlukYaz({ tahta_id: t.id, ogretmen_id: g.ogretmen_id, olay: 'ekran kaydedildi', ayrinti: `${Math.round(b.length / 1024)} KB` });
   return { ok: true, id: g.id };
-}, { ham: 8_000_000 });
+}, { ham: 8_000_000, kimlik: tahtaAl });
 
 yol('POST', '/api/ekran/:id/goruntu', async ({ req, params }) => {
   const { o, ogr } = ogretmenAl(req);
@@ -1101,7 +1111,7 @@ yol('POST', '/api/sunum/:id', async ({ req, params, query, b }) => {
   sunumlar.push(s); sunumTemizle();
   const r = await komutIlet(t, 'sunum', ogr, 'uygulama', kisiAdi(o, ogr), { url: `/api/tahta/sunum/${s.id}`, ad, boyut: b.length, etiket: ad });
   return { ok: r.ok, mesaj: r.mesaj };
-}, { ham: 40_000_000 });
+}, { ham: 40_000_000, kimlik: ogretmenAl });
 
 yol('GET', '/api/tahta/sunum/:id', ({ req, params }) => {
   const t = tahtaAl(req);
@@ -1196,7 +1206,7 @@ yol('POST', '/api/tahta/onizleme', ({ req, b }) => {
   p.kare = b; p.tur = tur; p.seq++;
   uyandir(p.dinle);
   return { ok: true, devam: p.bitis > simdi() };
-}, { ham: 6_000_000 });
+}, { ham: 6_000_000, kimlik: tahtaAl });
 
 // ---------- dosyalar ----------
 const TURLER = {
@@ -1220,7 +1230,10 @@ function statik(req, res, yolAdi) {
   if (yolAdi === '/sahne') return dosyaGonder(res, path.join(PUBLIC, 'sahne.html'));
   if (yolAdi === '/kur.sh') return dosyaGonder(res, path.join(AJAN, 'kur.sh'), s => s.replaceAll('__SUNUCU__', origin(req)));
   if (yolAdi === '/ajan/tahta-anahtari.pyz') return dosyaGonder(res, path.join(AJAN, 'dist', 'tahta-anahtari.pyz'));
-  const dosya = path.normalize(path.join(PUBLIC, decodeURIComponent(yolAdi)));
+  let ad;
+  try { ad = decodeURIComponent(yolAdi); } catch { ad = '\0'; }
+  if (ad.includes('\0')) { res.writeHead(400); return res.end(); }
+  const dosya = path.normalize(path.join(PUBLIC, ad));
   if (!dosya.startsWith(PUBLIC + path.sep)) { res.writeHead(403); return res.end(); }
   dosyaGonder(res, dosya);
 }
@@ -1247,7 +1260,8 @@ function govdeOku(req, sinir = 1_000_000) {
 }
 
 const sunucu = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); } // ör. "//"
   if (!url.pathname.startsWith('/api/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
     return statik(req, res, url.pathname);
@@ -1266,6 +1280,7 @@ const sunucu = http.createServer(async (req, res) => {
     if (!eslesen) hata(eslesen === null ? 405 : 404, 'Bulunamadı.');
     // Tarayıcıdan gelen yazma isteklerinde başka siteden gönderimi engelle
     if (req.method !== 'GET' && req.headers.origin && req.headers.origin !== origin(req)) hata(403, 'İzin verilmeyen kaynak.');
+    eslesen.kimlik?.(req); // büyük dosyalar oturum doğrulanmadan belleğe alınmaz
     const b = req.method === 'GET' ? {} : eslesen.ham ? await hamOku(req, eslesen.ham) : await govdeOku(req);
     const sonuc = await eslesen.isleyici({ req, res, b, params, query: Object.fromEntries(url.searchParams) });
     if (req.method !== 'GET') {
@@ -1287,6 +1302,13 @@ const sunucu = http.createServer(async (req, res) => {
 
 await hazir;
 if (!ayarAl('acil_gizli')) ayarYaz('acil_gizli', crypto.randomBytes(20).toString('hex'));
+// Eski sürüm asıl anahtarları tahtalara gönderiyordu: hepsi bir kez yenilenir, telefon ve tahtalar yenisini kendiliğinden alır.
+if (ayarAl('gizli_surumu') !== '2') islem(() => {
+  for (const o of db.prepare('SELECT id FROM ogretmenler').all()) db.prepare('UPDATE ogretmenler SET gizli = ? WHERE id = ?').run(yeniGizli(), o.id);
+  ayarYaz('acil_gizli', yeniGizli());
+  ayarYaz('veri_surumu', simdi());
+  ayarYaz('gizli_surumu', '2');
+});
 if (!ayarAl('veri_surumu')) ayarYaz('veri_surumu', simdi());
 yoneticiSifresi();
 if (!ayarAl('vapid_ozel')) { const v = push.vapidUret(); ayarYaz('vapid_ozel', v.ozel); ayarYaz('vapid_acik', v.acik); }
@@ -1296,6 +1318,7 @@ setInterval(() => {
   db.prepare('DELETE FROM gunluk WHERE zaman < ?').run(simdi() - 180 * 86400e3);
   db.prepare('DELETE FROM oturumlar WHERE son_kullanim < ?').run(simdi() - 90 * 86400e3);
   db.prepare('DELETE FROM push_abone WHERE oturum_id NOT IN (SELECT id FROM oturumlar)').run();
+  for (const [k, v] of denemeler) if (v.at(-1) < simdi() - 3600e3) denemeler.delete(k);
   flush().catch(() => {});
 }, 6 * 3600e3).unref();
 await flush();
